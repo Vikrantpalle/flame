@@ -1,0 +1,30 @@
+[build-system]
+requires = ["uv_build>=0.11.6,<0.12"]
+build-backend = "uv_build"
+
+[project]
+name = "flame"
+version = "0.1.0"
+description = "Lean-checked specifications and proofs for SQL"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "click>=8.2,<9",
+  "pglast==8.9",
+  "pydantic>=2.11,<3",
+  "PyYAML==6.0.3",
+]
+
+[project.scripts]
+flame = "flame.cli:main"
+
+[tool.uv.build-backend]
+source-include = [
+  "lake-manifest.json",
+  "lakefile.toml",
+  "lean-toolchain",
+  "lean/**",
+  "tests/*.py",
+  "tests/fixtures/**",
+  "uv.lock",
+]

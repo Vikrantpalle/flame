@@ -1,0 +1,6 @@
+/.lake/
+/.venv/
+/.flame/
+/dist/
+__pycache__/
+*.egg-info/

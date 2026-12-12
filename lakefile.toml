@@ -1,0 +1,7 @@
+name = "flame"
+version = "0.1.0"
+defaultTargets = ["FlameCore"]
+
+[[lean_lib]]
+name = "FlameCore"
+srcDir = "lean"
