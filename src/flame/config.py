@@ -72,10 +72,6 @@ def _directory(value: str) -> str:
     return _relative_path(value, label="directory")
 
 
-def _relative_file(value: str) -> str:
-    return _relative_path(value, label="file path")
-
-
 def _pattern(value: str) -> str:
     path = Path(value)
     if not value or path.is_absolute() or ".." in path.parts:
@@ -94,7 +90,6 @@ def _model_string(value: str) -> str:
 
 
 Directory = Annotated[str, AfterValidator(_directory)]
-RelativeFile = Annotated[str, AfterValidator(_relative_file)]
 Pattern = Annotated[str, AfterValidator(_pattern)]
 Patterns = Annotated[list[Pattern], Field(min_length=1)]
 ModelName = Annotated[str, AfterValidator(_model_string)]
@@ -110,7 +105,6 @@ class PathsConfig(InputModel):
 
 
 class BoundaryConfig(InputModel):
-    path: Omittable[RelativeFile] = None
     sources: bool = True
     models: list[ModelName] = Field(default_factory=list)
 
@@ -136,7 +130,6 @@ class ProjectConfig(InputModel):
     name: ProjectName
     artifact_path: Directory = Field(default=".flame", alias="artifact-path")
     export_path: Omittable[Directory] = Field(default=None, alias="export-path")
-    lock_path: RelativeFile = Field(default="flame.lock", alias="lock-path")
     paths: PathsConfig = Field(default_factory=PathsConfig)
     boundary: BoundaryConfig = Field(default_factory=BoundaryConfig)
     verify: VerifyConfig = Field(default_factory=VerifyConfig)
@@ -191,11 +184,7 @@ class ProjectConfig(InputModel):
 
     @property
     def lock_file(self) -> Path:
-        return self._root / self.lock_path
-
-    @property
-    def boundary_file(self) -> Path | None:
-        return self._root / self.boundary.path if self.boundary.path is not None else None
+        return self._root / "flame.lock"
 
     @property
     def boundary_models(self) -> tuple[ModelId, ...] | None:

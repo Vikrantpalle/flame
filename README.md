@@ -94,7 +94,6 @@ proof libraries.
 name = "warehouse"
 artifact-path = ".flame"   # generated modules
 export-path = "export"     # exported SQL
-lock-path = "flame.lock"
 
 [paths]       # directories, files, or globs
 queries = ["queries"]
@@ -103,7 +102,8 @@ proofs = ["proofs"]
 exclude = []
 
 [boundary]
-path = "boundary.json"     # default snapshot for check and build
+sources = true             # verify source tables against --boundary flame.lock
+models = []                # limit boundary check to these models (default: all specced)
 
 [verify]
 models = []                # limit verification to these models
@@ -121,9 +121,8 @@ Run commands anywhere inside a project, or pass `--project-dir`. Most accept
 | `flame build` | Like `check`, but requires verified proofs. Writes `flame.lock`. |
 | `flame status` | Report each model as `skipped`, `missing`, `verified`, or `invalid`. |
 | `flame export` | Write verified SQL to the export directory. |
-| `flame boundary` | Write a JSON snapshot of the sources and models to lock. |
 | `flame catalog` | Print the generated Lean catalog module. |
 | `flame bright` | Translate SQL files to Lean directly. |
 
 `check` and `build` accept `--boundary FILE` to confirm the project still
-matches a snapshot.
+matches a baseline `flame.lock`.

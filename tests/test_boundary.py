@@ -1,4 +1,3 @@
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,7 +5,37 @@ from pathlib import Path
 from support import run_flame, workspace, write
 
 from flame.config import ProjectError
-from flame.verify import check_boundary, create_boundary
+from flame.verify import (
+    FlameLock,
+    ModelLockEntry,
+    check_boundary,
+    model_schema_fingerprint,
+    sources_fingerprint,
+    spec_fingerprint,
+)
+
+
+def make_lock(project) -> FlameLock:
+    models = {}
+    for model in sorted(project.models):
+        query = project.queries[model]
+        spec = project.specs.get(model)
+        models[str(model)] = ModelLockEntry(
+            query_file=query.relative_path,
+            query_hash=query.checksum,
+            schema_fingerprint=model_schema_fingerprint(project.models[model]),
+            spec_file=spec.relative_path if spec else None,
+            spec_hash=spec_fingerprint(project.config.root, spec) if spec else None,
+            status="verified" if spec else "skipped",
+        )
+    return FlameLock(
+        project=project.config.name,
+        generated_at="2026-01-01T00:00:00Z",
+        config_hash=project.config.checksum,
+        sources_fingerprint=sources_fingerprint(project.catalog),
+        model_order=list(models),
+        models=models,
+    )
 
 
 class BoundaryTests(unittest.TestCase):
@@ -62,35 +91,13 @@ end Specs.Analytics.Mart
     def write(self, name: str, text: str):
         write(self.root, name, text)
 
-    def test_boundary_distinguishes_omitted_and_null_spec_hashes(self):
-        project = workspace(self.root)
-        snapshot = self.root / "boundary.json"
-
-        self.write("boundary.json", '{"models":{"analytics.mart":{}}}')
-        check_boundary(project, snapshot)
-
-        self.write("boundary.json", '{"models":{"analytics.mart":{"spec_hash":null}}}')
-        with self.assertRaisesRegex(
-            ProjectError, "locked model analytics.mart: spec changed"
-        ):
-            check_boundary(project, snapshot)
-
-        self.write(
-            "boundary.json", '{"models":{"analytics.mart":{"schema_fingerprint":null}}}'
-        )
-        with self.assertRaisesRegex(
-            ProjectError, r"models\.analytics\.mart\.schema_fingerprint"
-        ):
-            check_boundary(project, snapshot)
+    def write_baseline(self, name: str = "baseline.lock") -> Path:
+        lock = make_lock(workspace(self.root))
+        self.write(name, lock.model_dump_json(indent=2, exclude_none=True) + "\n")
+        return self.root / name
 
     def test_boundary_allows_intermediate_edits_and_blocks_source_or_spec_changes(self):
-        snapshot = self.root / "boundary.json"
-        run = run_flame(self.root, "boundary", "-o", str(snapshot))
-        self.assertEqual(run.returncode, 0, run.stderr)
-        data = json.loads(snapshot.read_text(encoding="utf-8"))
-        self.assertIn("sources_fingerprint", data)
-        self.assertEqual(set(data["models"]), {"analytics.mart"})
-        self.assertIsNotNone(data["models"]["analytics.mart"]["spec_hash"])
+        baseline = self.write_baseline()
 
         # Adding an intermediate model in a separate catalog fragment must still pass.
         self.write(
@@ -106,7 +113,7 @@ models:
         self.write(
             "queries/mart.sql", "-- model: analytics.mart\nSELECT id FROM analytics.stg"
         )
-        check_boundary(workspace(self.root), snapshot)
+        check_boundary(workspace(self.root), baseline)
 
         # Sneaking a new source into an intermediate catalog must fail.
         self.write(
@@ -122,7 +129,7 @@ models:
 """,
         )
         with self.assertRaisesRegex(ProjectError, "sources fingerprint does not match"):
-            check_boundary(workspace(self.root), snapshot)
+            check_boundary(workspace(self.root), baseline)
 
         # Restore intermediate catalog, then tamper with the locked mart spec.
         self.write(
@@ -139,12 +146,31 @@ models:
         with self.assertRaisesRegex(
             ProjectError, "locked model analytics.mart: spec changed"
         ):
-            check_boundary(workspace(self.root), snapshot)
+            check_boundary(workspace(self.root), baseline)
 
         # CLI check --boundary returns non-zero on mismatch.
-        check = run_flame(self.root, "check", "--boundary", str(snapshot))
+        check = run_flame(self.root, "check", "--boundary", str(baseline))
         self.assertNotEqual(check.returncode, 0)
         self.assertIn("boundary check failed", check.stderr)
+
+    def test_boundary_defaults_to_specced_models_and_allows_removing_intermediates(self):
+        self.write("flame.toml", 'name = "warehouse"\n')
+        self.write(
+            "intermediate/catalog.yaml",
+            """
+models:
+  - {schema: analytics, name: stg, columns: [{name: id, data_type: int4, nullable: false}]}
+""",
+        )
+        self.write(
+            "queries/stg.sql", "-- model: analytics.stg\nSELECT id FROM raw.events"
+        )
+        baseline = self.write_baseline()
+
+        # Removing an unspecced intermediate model is allowed when boundary.models is unset.
+        (self.root / "intermediate/catalog.yaml").unlink()
+        (self.root / "queries/stg.sql").unlink()
+        check_boundary(workspace(self.root), baseline)
 
     def test_boundary_locks_model_schema_and_imported_spec_helpers(self):
         spec = self.root / "specs/Mart.lean"
@@ -155,17 +181,14 @@ models:
                 "import Catalog", "import Catalog\nimport Shared"
             ),
         )
-        snapshot = self.root / "boundary.json"
-        self.write(
-            "boundary.json", create_boundary(workspace(self.root)).model_dump_json()
-        )
-        check_boundary(workspace(self.root), snapshot)
+        baseline = self.write_baseline()
+        check_boundary(workspace(self.root), baseline)
 
         self.write("Shared.lean", "def helper := False\n")
         with self.assertRaisesRegex(
             ProjectError, "locked model analytics.mart: spec changed"
         ):
-            check_boundary(workspace(self.root), snapshot)
+            check_boundary(workspace(self.root), baseline)
 
         self.write("Shared.lean", "def helper := True\n")
         catalog = self.root / "marts/catalog.yaml"
@@ -178,4 +201,20 @@ models:
         with self.assertRaisesRegex(
             ProjectError, "locked model analytics.mart: schema changed"
         ):
-            check_boundary(workspace(self.root), snapshot)
+            check_boundary(workspace(self.root), baseline)
+
+    def test_boundary_reports_missing_model_from_lockfile(self):
+        baseline = self.write_baseline()
+        self.write(
+            "flame.toml",
+            """
+name = "warehouse"
+
+[boundary]
+models = ["analytics.mart", "analytics.other"]
+""",
+        )
+        with self.assertRaisesRegex(
+            ProjectError, "locked model analytics.other is missing from boundary lockfile"
+        ):
+            check_boundary(workspace(self.root), baseline)

@@ -15,7 +15,7 @@ from .catalog_emit import emit_catalog_lean
 from .config import PROJECT_FILE, ProjectConfig, ProjectError
 from .sql_export import export_project_sql
 from .translate import discover_workspace, parse_model_header, select_models
-from .verify import create_boundary, verify_project
+from .verify import verify_project
 
 
 def _module_name(
@@ -69,13 +69,12 @@ def _run_verify(
 ) -> None:
     config = ProjectConfig.find(project_dir)
     workspace = discover_workspace(config)
-    effective_boundary = boundary_path or config.boundary_file
     _, lock = verify_project(
         workspace,
         selected=models,
         require_proofs=require_proofs,
         fail_on_error=True,
-        boundary_path=effective_boundary,
+        boundary_path=boundary_path,
     )
     selected = {str(m) for m in select_models(workspace, models)}
     for name, entry in lock.models.items():
@@ -89,7 +88,7 @@ def _run_verify(
     "--boundary",
     "boundary_path",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="verify sources and locked models against a boundary JSON snapshot",
+    help="verify sources and locked models against a baseline flame.lock",
 )
 @click.argument("models", nargs=-1, metavar="[SCHEMA.NAME ...]")
 def check(
@@ -106,7 +105,7 @@ def check(
     "--boundary",
     "boundary_path",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="verify sources and locked models against a boundary JSON snapshot",
+    help="verify sources and locked models against a baseline flame.lock",
 )
 @click.argument("models", nargs=-1, metavar="[SCHEMA.NAME ...]")
 def build(
@@ -115,33 +114,6 @@ def build(
     models: tuple[str, ...],
 ) -> None:
     _run_verify(project_dir, models, require_proofs=True, boundary_path=boundary_path)
-
-
-@cli.command(help="emit a JSON boundary snapshot for locked sources and models")
-@click.option("--project-dir", type=_PATH, help=_PROJECT_DIR_HELP)
-@click.option(
-    "--output",
-    "-o",
-    type=click.Path(dir_okay=False, path_type=Path),
-    help="write the boundary snapshot to a JSON file",
-)
-@click.argument("models", nargs=-1, metavar="[SCHEMA.NAME ...]")
-def boundary(
-    project_dir: Path | None,
-    output: Path | None,
-    models: tuple[str, ...],
-) -> None:
-    config = ProjectConfig.find(project_dir)
-    workspace = discover_workspace(config)
-    snapshot = create_boundary(workspace, models)
-    payload = snapshot.model_dump_json(indent=2, exclude_none=True) + "\n"
-    target = output or config.boundary_file
-    if target is not None:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(payload, encoding="utf-8", newline="\n")
-        click.echo(target)
-    else:
-        click.echo(payload, nl=False)
 
 
 @cli.command(help="check current proofs and report their status")

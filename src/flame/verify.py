@@ -1,18 +1,18 @@
-"""Lean spec/proof verification, flame.lock generation, and boundary snapshots."""
+"""Lean spec/proof verification, flame.lock generation, and boundary checks."""
 
 from __future__ import annotations
 
 import re
 import subprocess
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import ValidationError
 
-from flame.utils.validation import InputModel, Omittable, validation_message
+from flame.utils.validation import InputModel, validation_message
 
 from .catalog import Catalog, CatalogEntry
 from .catalog_emit import fingerprint, table_ids
@@ -40,9 +40,10 @@ ACCEPTED_PROOF_STATUSES = {"verified", "skipped"}
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 
-class ModelLockEntry(BaseModel):
+class ModelLockEntry(InputModel):
     query_file: str
     query_hash: str
+    schema_fingerprint: str
     incremental_file: str | None = None
     incremental_hash: str | None = None
     spec_file: str | None = None
@@ -53,23 +54,13 @@ class ModelLockEntry(BaseModel):
     diagnostic: str | None = None
 
 
-class FlameLock(BaseModel):
+class FlameLock(InputModel):
     project: str
     generated_at: str
     config_hash: str
     sources_fingerprint: str
     model_order: list[str]
     models: dict[str, ModelLockEntry]
-
-
-class BoundaryModelEntry(InputModel):
-    schema_fingerprint: Omittable[str] = None
-    spec_hash: str | None = None
-
-
-class BoundarySnapshot(InputModel):
-    sources_fingerprint: Omittable[str] = None
-    models: dict[str, BoundaryModelEntry] = Field(default_factory=dict)
 
 
 def sources_fingerprint(catalog: Catalog) -> str:
@@ -97,39 +88,9 @@ def spec_fingerprint(root: Path, spec: Resource) -> str:
     return hash_json({"files": {spec.relative_path: spec.checksum, **local_import_hashes(root, spec.path)}})
 
 
-def create_boundary(
-    workspace: Workspace,
-    selected: Sequence[str] = (),
-) -> BoundarySnapshot:
-    if selected:
-        target_models = sorted(select_models(workspace, selected))
-    elif workspace.config.boundary_models is not None:
-        for model in workspace.config.boundary_models:
-            if model not in workspace.models:
-                raise ProjectError(f"unknown boundary model {model}")
-        target_models = sorted(workspace.config.boundary_models)
-    else:
-        target_models = sorted(workspace.specs)
-
-    models_map: dict[str, BoundaryModelEntry] = {}
-    for model in target_models:
-        spec = workspace.specs.get(model)
-        models_map[str(model)] = BoundaryModelEntry(
-            schema_fingerprint=model_schema_fingerprint(workspace.models[model]),
-            spec_hash=spec_fingerprint(workspace.config.root, spec) if spec is not None else None,
-        )
-
-    return BoundarySnapshot(
-        sources_fingerprint=(
-            sources_fingerprint(workspace.catalog) if workspace.config.boundary.sources else None
-        ),
-        models=models_map,
-    )
-
-
 def check_boundary(workspace: Workspace, boundary_path: Path) -> None:
     try:
-        expected = BoundarySnapshot.model_validate_json(boundary_path.read_text(encoding="utf-8"))
+        expected = FlameLock.model_validate_json(boundary_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError) as error:
         raise ProjectError(f"{boundary_path}: {error}") from None
     except ValidationError as error:
@@ -137,28 +98,35 @@ def check_boundary(workspace: Workspace, boundary_path: Path) -> None:
 
     failures: list[str] = []
     if (
-        expected.sources_fingerprint is not None
+        workspace.config.boundary.sources
         and sources_fingerprint(workspace.catalog) != expected.sources_fingerprint
     ):
         failures.append("sources fingerprint does not match locked boundary")
 
-    for name, entry in expected.models.items():
+    if workspace.config.boundary_models is not None:
+        target_names = [str(model) for model in sorted(workspace.config.boundary_models)]
+    else:
+        target_names = [
+            name for name, entry in expected.models.items() if entry.spec_hash is not None
+        ]
+
+    for name in target_names:
+        entry = expected.models.get(name)
+        if entry is None:
+            failures.append(f"locked model {name} is missing from boundary lockfile")
+            continue
         model = parse_model_id(name, boundary_path)
         if model not in workspace.models:
             failures.append(f"locked model {name} is missing")
             continue
-        if (
-            entry.schema_fingerprint is not None
-            and model_schema_fingerprint(workspace.models[model]) != entry.schema_fingerprint
-        ):
+        if model_schema_fingerprint(workspace.models[model]) != entry.schema_fingerprint:
             failures.append(f"locked model {name}: schema changed")
-        if "spec_hash" in entry.model_fields_set:
-            spec = workspace.specs.get(model)
-            current_spec = (
-                spec_fingerprint(workspace.config.root, spec) if spec is not None else None
-            )
-            if current_spec != entry.spec_hash:
-                failures.append(f"locked model {name}: spec changed")
+        spec = workspace.specs.get(model)
+        current_spec = (
+            spec_fingerprint(workspace.config.root, spec) if spec is not None else None
+        )
+        if current_spec != entry.spec_hash:
+            failures.append(f"locked model {name}: spec changed")
 
     if failures:
         raise ProjectError(
@@ -321,6 +289,7 @@ def verify_project(
         lock_models[str(model)] = ModelLockEntry(
             query_file=query.relative_path,
             query_hash=query.checksum,
+            schema_fingerprint=model_schema_fingerprint(workspace.models[model]),
             incremental_file=incremental.relative_path if incremental else None,
             incremental_hash=incremental.checksum if incremental else None,
             spec_file=spec.relative_path if spec else None,
