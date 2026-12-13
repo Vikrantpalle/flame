@@ -30,6 +30,11 @@ def NamedTable.as (rows : NamedTable s names) (alias : String) :
     NamedTable s (names.map fun c => alias ++ "." ++ c) :=
   rows.map (·.as alias)
 
+/-- Filter a `NamedTable` while preserving the `NamedTable` type for dot notation (`.as`, `.toRows`). -/
+def NamedTable.filter (rows : NamedTable s names) (p : NamedRow s names → Bool) :
+    NamedTable s names :=
+  List.filter p rows
+
 /-- Project each row of a list into a `NamedTable` (like a SQL `SELECT` / CTE),
 preserving `NamedTable` so `.as` and `.toRows` work directly via dot notation. -/
 def project (rows : List α) (f : α → NamedRow s names) : NamedTable s names :=
@@ -157,6 +162,10 @@ elab "col! " row:term:arg name:str : term => do
   let numLit := Syntax.mkNumLit (toString idx)
   let valExpr ← elabTerm (← `(FlameCore.Row.get ($row).inner (FlameCore.ColumnRef.at $numLit))) none
   let valTy ← whnf (← inferType valExpr)
+  let valTy ←
+    match valTy.getAppFnArgs with
+    | (``Option, #[innerTy]) => mkAppM ``Option #[← whnf innerTy]
+    | _ => pure valTy
   return ← mkExpectedTypeHint valExpr valTy
 
 /-- Resolve a column name against a `TableDef` to a literal `ColumnRef.at i`. -/

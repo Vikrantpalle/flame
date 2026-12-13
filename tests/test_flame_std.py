@@ -278,3 +278,98 @@ end StdTest
         res = run_lean(dup_select)
         self.assertNotEqual(res.returncode, 0)
         self.assertIn('duplicate column "a" in select!', res.stdout)
+
+    def test_proof_primitives_and_plan_bridges(self):
+        source = (
+            BASE_CATALOG.replace("import FlameStd.Spec", "import FlameStd")
+            + """
+open FlameStd.Proof
+
+-- End-to-end SQL Plan (scan -> filter -> innerJoin -> project) verified against FlameStd.Spec
+abbrev JoinOutSchema : RowSchema := [⟨.text, false⟩, ⟨.numeric, true⟩]
+def joinOutNames : Vector String JoinOutSchema.length := #v["event_id", "xg"]
+
+abbrev JoinedSchema : RowSchema := (table .events).schema ++ (table .shots).schema
+
+def joinPred : ScalarExpr JoinedSchema ⟨.bool, false⟩ :=
+  .binary .and
+    (.binary .eqBig (.col (ColumnRef.at 0)) (.col (ColumnRef.at 4)))
+    (.binary .eqText (.col (ColumnRef.at 1)) (.col (ColumnRef.at 5)))
+
+def joinPlan (matchId : Int) : Plan catalog JoinOutSchema :=
+  let events : Plan catalog (table .events).schema := Plan.filter
+    (.binary .eqBig (.col (ColumnRef.at 0)) (.lit (t := ⟨.int8, false⟩) matchId))
+    (.scan (c := catalog) .events)
+  let joined : Plan catalog JoinedSchema := Plan.innerJoin
+    joinPred events (.scan (c := catalog) .shots)
+  Plan.project
+    (.cons (.col (ColumnRef.at 1)) (.cons (.col (ColumnRef.at 6)) .nil))
+    joined
+
+def joinSpec (matchId : Int) : ResultSpec catalog JoinOutSchema :=
+  Spec.unordered joinOutNames fun db =>
+    let events := ((fromTable db .events).filter fun e => col! e "match_id" == matchId).as "e"
+    let shots := (fromTable db .shots).as "s"
+    let joined := innerJoin events shots
+      (fun e => (col! e "e.match_id", col! e "e.event_id"))
+      (fun s => (col! s "s.match_id", col! s "s.event_id"))
+    joined.map fun r =>
+      row! joinOutNames {
+        event_id := col! r "e.event_id",
+        xg       := col! r "s.xg",
+      }
+
+theorem joinPlan_satisfies (matchId : Int) :
+    (QueryResult.unordered (joinPlan matchId)).Satisfies ["event_id", "xg"] (joinSpec matchId) := by
+  refine satisfies_unordered_of_planHasBag rfl fun db => ?_
+  have hev : PlanHasBag db
+      (Plan.filter
+        (.binary .eqBig (.col (ColumnRef.at 0)) (.lit (t := ⟨.int8, false⟩) matchId))
+        (.scan (c := catalog) .events))
+      (((fromTable db .events).filter fun e => col! e "match_id" == matchId).as "e").toRows := by
+    rw [toRows_as, toRows_filter, toRows_fromTable]
+    exact planHasBag_filter (planHasBag_scan db .events) _ _ fun r => by
+      simp [ScalarExpr.eval]
+  have hsh : PlanHasBag db (.scan (c := catalog) .shots) ((fromTable db .shots).as "s").toRows := by
+    rw [toRows_as]
+    exact planHasBag_scan_named db .shots
+  have hjoin := planHasBag_innerJoin hev hsh
+    (fun e => (col! e "e.match_id", col! e "e.event_id"))
+    (fun s => (col! s "s.match_id", col! s "s.event_id"))
+    joinPred
+    (fun l r =>
+      match l, r with
+      | .cons m (.cons eid (.cons _ (.cons _ .nil))),
+        .cons sm (.cons seid (.cons _ (.cons _ .nil))) => by
+        simp only [joinPred, keeps_and, keeps_eqBig_ff, keeps_eqText_ff, ScalarExpr.eval]
+        change (BEq.beq (α := Int) m sm && BEq.beq (α := String) eid seid) =
+          (BEq.beq (α := Int) sm m && BEq.beq (α := String) seid eid)
+        apply Bool.eq_iff_iff.mpr
+        simp only [Bool.and_eq_true, beq_iff_eq]
+        exact ⟨fun ⟨a, b⟩ => ⟨a.symm, b.symm⟩, fun ⟨a, b⟩ => ⟨a.symm, b.symm⟩⟩)
+  simpa [joinPlan, NamedTable.toRows, List.map_map, Function.comp_def] using
+    planHasBag_project hjoin _ (fun r => Row.cons (r.get (ColumnRef.at 1)) (Row.cons (r.get (ColumnRef.at 6)) .nil))
+      (fun r => rfl)
+
+-- Perm, aggregate, key, and window bridge sanity checks
+example {xs ys : List (Option PgNumeric)} (h : xs.Perm ys) :
+    sumNumeric xs = sumNumeric ys ∧ sumNumericAll xs = sumNumericAll ys :=
+  ⟨perm_sumNumeric h, perm_sumNumericAll h⟩
+
+example (xs : List Int) (p : Int → Bool) :
+    countIf xs p = sumInt (xs.map fun x => if p x then 1 else 0) :=
+  countIf_eq_sumInt_ite xs p
+
+example (db : DatabaseInstance catalog)
+    (huniq : UniqueKey (fromTable db .shots) (fun s => some (col! s "event_id"))) :
+    (leftJoin (fromTable db .events) (fromTable db .shots)
+      (fun e => col! e "event_id") (fun s => col! s "event_id")).length =
+      (fromTable db .events).length :=
+  uniqueKey_leftJoin_length _ _ _ _ huniq
+
+end StdTest
+"""
+        )
+        result = run_lean(source)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
