@@ -258,3 +258,47 @@ sources:
         self.assertIsInstance(joined, plan.LetRows)
         self.assertEqual(joined.body.node.left.node, joined.binding)
         self.assertEqual(joined.body.node.right.node, joined.binding)
+
+    def test_tuple_in_subquery_and_literal_tuples(self):
+        tree = self.bind(
+            "SELECT id FROM flame_fixture.orders "
+            "WHERE (id, customer_id) IN (SELECT id, customer_id FROM flame_fixture.orders)"
+        )
+        subq = tree.body.where_subqueries[0]
+        self.assertIsInstance(subq, block.InSubquery)
+        self.assertEqual(subq.comparison.left.right.index, 0)
+        self.assertEqual(subq.comparison.right.right.index, 1)
+        lowered = lower_query(tree).result.input.node.child.node.child.node
+        self.assertIsInstance(lowered, plan.Subquery)
+        self.assertEqual(lowered.comparison.left.right.index, 3)
+        self.assertEqual(lowered.comparison.right.right.index, 4)
+
+        self.bind(
+            "SELECT id FROM flame_fixture.orders "
+            "WHERE (id, customer_id) IN ((10, 7), (11, NULL)) "
+            "AND (id, customer_id) NOT IN ((12, 8), (13, 9)) "
+            "AND ROW(id) IN (ROW(10), ROW(11)) "
+            "AND (id, NULL) IN (SELECT id, customer_id FROM flame_fixture.orders)"
+        )
+
+        with self.assertRaisesRegex(
+            TranslationError, "IN subquery tuple length must match subquery columns"
+        ):
+            self.bind(
+                "SELECT id FROM flame_fixture.orders "
+                "WHERE (id, customer_id) IN (SELECT id FROM flame_fixture.orders)"
+            )
+        with self.assertRaisesRegex(
+            TranslationError, "IN tuple items must be tuples of matching length"
+        ):
+            self.bind(
+                "SELECT id FROM flame_fixture.orders "
+                "WHERE (id, customer_id) IN ((10, 7), (11, 8, 9))"
+            )
+        with self.assertRaisesRegex(
+            TranslationError, "IN tuple items must be tuples of matching length"
+        ):
+            self.bind(
+                "SELECT id FROM flame_fixture.orders "
+                "WHERE (id, customer_id) IN (10, 11)"
+            )

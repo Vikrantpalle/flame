@@ -367,16 +367,43 @@ def bind_expression(
     reject(f"unsupported expression ({type(node).__name__})", node)
 
 
+def bind_in_test(
+    expr_node: ast.Node,
+    col: block.Column,
+    index: int,
+    scope: ColumnScope,
+    node: ast.Node,
+) -> Binary:
+    rhs = block.InnerCol(col.type, index)
+    if isinstance(expr_node, ast.A_Const) and expr_node.isnull:
+        test: InlineExpr = Literal(ColumnType(col.type.dtype, True), None)
+    else:
+        test = bind_expression(expr_node, scope, WHERE_MODE)
+    return equal_values(test, rhs, node)
+
+
 def bind_subquery(node: ast.SubLink, scope: ColumnScope) -> InlineExpr:
     assert scope.bind_select is not None
     # Child SELECTs inherit CTE declarations; column binding only sees the local row.
     body = scope.bind_select(node.subselect)
     if node.subLinkType == enums.SubLinkType.ANY_SUBLINK and not node.operName:
+        if isinstance(node.testexpr, ast.RowExpr):
+            args = node.testexpr.args
+            if not args or len(args) != len(body.columns):
+                reject("IN subquery tuple length must match subquery columns", node)
+            comparison = bind_in_test(args[0], body.columns[0], 0, scope, node)
+            for index, (arg, col) in enumerate(
+                zip(args[1:], body.columns[1:]), start=1
+            ):
+                comparison = bool_binary(
+                    Operator.AND,
+                    comparison,
+                    bind_in_test(arg, col, index, scope, node),
+                )
+            return InlineInSubquery(body, comparison, node)
         if len(body.columns) != 1:
             reject("IN subquery requires one column", node)
-        test = bind_expression(node.testexpr, scope, WHERE_MODE)
-        rhs = block.InnerCol(body.columns[0].type)
-        comparison = equal_values(test, rhs, node)
+        comparison = bind_in_test(node.testexpr, body.columns[0], 0, scope, node)
         return InlineInSubquery(body, comparison, node)
     if node.subLinkType == enums.SubLinkType.EXPR_SUBLINK:
         if len(body.columns) != 1 or not select_at_most_one(body, scope.cte_env.by_id):
@@ -788,12 +815,45 @@ def bind_operator(
             ColumnType(dtype, a.type.nullable or b.type.nullable), operator, a, b
         )
     if node.kind == kind.AEXPR_IN:
-        x, *items = alternatives(
-            (node.lexpr, *node.rexpr), scope, mode, node, comparison=True
-        )
-        result = equal_values(x, items[0], node)
-        for item in items[1:]:
-            result = bool_binary(Operator.OR, result, equal_values(x, item, node))
+        if isinstance(node.lexpr, ast.RowExpr):
+            lhs_args = node.lexpr.args
+            if not lhs_args:
+                reject("IN tuple must not be empty", node)
+            rhs_tuples = []
+            for item in node.rexpr:
+                if not isinstance(item, ast.RowExpr) or len(item.args) != len(lhs_args):
+                    reject("IN tuple items must be tuples of matching length", node)
+                rhs_tuples.append(item.args)
+            columns = [
+                alternatives(
+                    (lhs_args[i], *(tup[i] for tup in rhs_tuples)),
+                    scope,
+                    mode,
+                    node,
+                    comparison=True,
+                )
+                for i in range(len(lhs_args))
+            ]
+            tuple_eqs = []
+            for j in range(len(rhs_tuples)):
+                eq = equal_values(columns[0][0], columns[0][j + 1], node)
+                for i in range(1, len(lhs_args)):
+                    eq = bool_binary(
+                        Operator.AND,
+                        eq,
+                        equal_values(columns[i][0], columns[i][j + 1], node),
+                    )
+                tuple_eqs.append(eq)
+            result = tuple_eqs[0]
+            for eq in tuple_eqs[1:]:
+                result = bool_binary(Operator.OR, result, eq)
+        else:
+            x, *items = alternatives(
+                (node.lexpr, *node.rexpr), scope, mode, node, comparison=True
+            )
+            result = equal_values(x, items[0], node)
+            for item in items[1:]:
+                result = bool_binary(Operator.OR, result, equal_values(x, item, node))
         return (
             Unary(result.type, Operator.NOT, result)
             if node.name[0].sval == "<>"

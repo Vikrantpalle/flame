@@ -74,9 +74,10 @@ class DistinctValue:
 
 @dataclass(frozen=True)
 class InnerCol:
-    """The single output column of an IN subquery's inner query."""
+    """An output column of an IN subquery's inner query."""
 
     type: ColumnType
+    index: int = 0
 
 
 Ref = Col | SubqueryRef | WindowRef | KeyRef | AggRef | OutputRef | DistinctValue

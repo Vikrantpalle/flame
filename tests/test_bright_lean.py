@@ -359,6 +359,93 @@ end KeyFixture
             "bags.lean",
         )
 
+    def test_tuple_in_subquery_and_literal_tuples_evaluate_in_lean(self):
+        table = "flame_fixture.orders"
+        catalog = parse_catalog(yaml.safe_dump(CATALOG))
+        sql_queries = [
+            (
+                f"SELECT id, (id, customer_id) IN ((10, 7), (11, NULL)) AS in_lit, "
+                f"(id, customer_id) NOT IN ((10, 7), (11, NULL)) AS not_in_lit "
+                f"FROM {table} ORDER BY id"
+            ),
+            (
+                f"SELECT a.id, "
+                f"(a.id, a.customer_id) IN (SELECT b.id, b.customer_id FROM {table} b WHERE b.active) AS in_subq, "
+                f"(a.id, a.customer_id) NOT IN (SELECT b.id, b.customer_id FROM {table} b WHERE b.active) AS not_in_subq "
+                f"FROM {table} a ORDER BY a.id"
+            ),
+        ]
+        queries = [
+            lower_query(
+                bind_query(parse_sql_text(sql, Path(f"query{i}.sql")), catalog)
+            )
+            for i, sql in enumerate(sql_queries)
+        ]
+        generated = emit_queries(queries, catalog, numbered=True)
+        proof = """
+namespace GeneratedSQL
+open FlameCore
+
+private def tupleRows : List (Row [⟨.int4, false⟩, ⟨.int4, true⟩, ⟨.bool, true⟩]) :=
+  [ .cons (10 : Int32) (.cons (some (7 : Int32)) (.cons (some true) .nil))
+  , .cons (11 : Int32) (.cons (some (7 : Int32)) (.cons (some false) .nil))
+  , .cons (11 : Int32) (.cons none (.cons (some true) .nil))
+  , .cons (12 : Int32) (.cons none (.cons (some false) .nil)) ]
+
+private def tupleFixture : DatabaseInstance catalog
+  | .flame_fixture_orders => tupleRows
+
+private def outRow (id : Int32) (a b : Option Bool) :
+    Row [⟨.int4, false⟩, ⟨.bool, true⟩, ⟨.bool, true⟩] :=
+  .cons id (.cons a (.cons b .nil))
+
+-- (10, 7) matches (10, 7) -> (true, false)
+-- (11, 7) vs (11, NULL) -> (none, none)
+-- (11, NULL) vs (11, NULL) -> (none, none)
+-- (12, NULL) mismatches both first components -> (false, true)
+example : query0.Allows tupleFixture
+    [ outRow 10 (some true) (some false)
+    , outRow 11 none none
+    , outRow 11 none none
+    , outRow 12 (some false) (some true) ] := by
+  refine ⟨tupleRows, ?_, by decide, rfl⟩
+  exact .refl _
+
+-- Active rows in tupleFixture are (10, 7) and (11, NULL).
+example : query1.Allows tupleFixture
+    [ outRow 10 (some true) (some false)
+    , outRow 11 none none
+    , outRow 11 none none
+    , outRow 12 (some false) (some true) ] := by
+  have hInner :
+      (Plan.project
+        (Projection.cons (ScalarExpr.col (ColumnRef.at 0))
+          (Projection.cons (ScalarExpr.col (ColumnRef.at 1)) .nil))
+        (Plan.filter (ScalarExpr.col (ColumnRef.at 2))
+          (Plan.scan (c := catalog) .flame_fixture_orders))).Allows
+      tupleFixture
+      [ .cons (10 : Int32) (.cons (some (7 : Int32)) .nil)
+      , .cons (11 : Int32) (.cons none .nil) ] :=
+    ⟨[tupleRows[0], tupleRows[2]], ⟨tupleRows, .refl _, .refl _⟩, .refl _⟩
+  let step1 : List (Row ([⟨.int4, false⟩, ⟨.int4, true⟩, ⟨.bool, true⟩] ++ [⟨.bool, true⟩])) :=
+    [ tupleRows[0].append (.cons (some true) .nil)
+    , tupleRows[1].append (.cons none .nil)
+    , tupleRows[2].append (.cons none .nil)
+    , tupleRows[3].append (.cons (some false) .nil) ]
+  let step2 : List (Row (([⟨.int4, false⟩, ⟨.int4, true⟩, ⟨.bool, true⟩] ++ [⟨.bool, true⟩]) ++ [⟨.bool, true⟩])) :=
+    [ step1[0].append (.cons (some true) .nil)
+    , step1[1].append (.cons none .nil)
+    , step1[2].append (.cons none .nil)
+    , step1[3].append (.cons (some false) .nil) ]
+  refine ⟨step2, ?_, by decide, rfl⟩
+  refine ⟨step1, ⟨tupleRows, .refl _, step1, ?_, .refl _⟩, step2, ?_, .refl _⟩
+  · exact ⟨⟨_, hInner, rfl⟩, ⟨_, hInner, rfl⟩, ⟨_, hInner, rfl⟩, ⟨_, hInner, rfl⟩, trivial⟩
+  · exact ⟨⟨_, hInner, rfl⟩, ⟨_, hInner, rfl⟩, ⟨_, hInner, rfl⟩, ⟨_, hInner, rfl⟩, trivial⟩
+
+end GeneratedSQL
+"""
+        check_lean(self, generated + "\n" + proof)
+
     def check_sql_queries(self, sql_queries: list[str], fixture: str) -> None:
         catalog = parse_catalog(yaml.safe_dump(CATALOG))
         queries = [

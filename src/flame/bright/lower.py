@@ -60,7 +60,7 @@ class SlotEnv:
             return Slot(ref.type, 0)
         if isinstance(ref, block.InnerCol):
             assert self.inner_offset is not None
-            return Slot(ref.type, self.inner_offset)
+            return Slot(ref.type, self.inner_offset + ref.index)
         raise TypeError(ref)
 
 
