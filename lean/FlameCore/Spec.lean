@@ -22,6 +22,20 @@ theorem ResultSpec.onDatabase_apply {spec : ResultSpec c s} {db : DatabaseInstan
     (h : spec.onDatabase db claim) (valid : spec.AssumptionsHold db) : claim := by
   cases ha : spec.assumptions <;> simp [onDatabase, AssumptionsHold, ha] at h valid <;> solve_by_elim
 
+/-- Attach or conjoin a database assumption to a `ResultSpec`. -/
+def ResultSpec.assuming (spec : ResultSpec c s)
+    (valid : DatabaseInstance c → Prop) : ResultSpec c s :=
+  { spec with
+    assumptions := some fun db =>
+      match spec.assumptions with
+      | none => valid db
+      | some prev => prev db ∧ valid db }
+
+@[simp] theorem ResultSpec.assuming_allows (spec : ResultSpec c s)
+    (valid : DatabaseInstance c → Prop) (db : DatabaseInstance c) (rows : List (Row s)) :
+    (spec.assuming valid).allows db rows ↔ spec.allows db rows :=
+  Iff.rfl
+
 /-- Read the visible output as a table, preserving labels and duplicate rows. -/
 def ResultSpec.asRelation (spec : ResultSpec c s) : ResultSpec c s :=
   { spec with allows := fun db rows =>

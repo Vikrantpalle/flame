@@ -32,6 +32,10 @@ def PgNumeric.ofScaled (c : Int) : Nat → PgNumeric
   | 0 => .finite c 0 (Or.inl rfl)
   | s+1 => if h : c % 10 = 0 then ofScaled (c / 10) s else .finite c (s+1) (Or.inr h)
 
+/-- Zero as a PostgreSQL `NUMERIC`. -/
+def PgNumeric.zero : PgNumeric :=
+  PgNumeric.ofScaled 0 0
+
 def PgNumeric.neg : PgNumeric → PgNumeric
   | .finite c s _ => ofScaled (-c) s
   | .nan => .nan

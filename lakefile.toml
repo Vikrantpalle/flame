@@ -1,7 +1,11 @@
 name = "flame"
 version = "0.1.0"
-defaultTargets = ["FlameCore"]
+defaultTargets = ["FlameCore", "FlameStd"]
 
 [[lean_lib]]
 name = "FlameCore"
+srcDir = "lean"
+
+[[lean_lib]]
+name = "FlameStd"
 srcDir = "lean"
