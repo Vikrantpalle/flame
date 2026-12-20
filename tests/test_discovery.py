@@ -39,13 +39,13 @@ class DiscoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             config = root / "flame.toml"
-            config.write_text(CONFIG + 'artifact-path = "build"\n')
-            self.assertEqual(
-                ProjectConfig.load(config).export_dir, root / "build" / "export"
-            )
+            config.write_text(CONFIG + 'artifact-path = "build"\ntarget-dir = "dist"\n')
+            loaded = ProjectConfig.load(config)
+            self.assertEqual(loaded.artifact_dir, root / "build")
+            self.assertEqual(loaded.target_dir, root / "dist")
+            self.assertEqual(loaded.package_file, root / "dist" / "warehouse.flm")
 
             for setting, location in (
-                ('[boundary]\nsources = "false"\n', r"boundary\.sources"),
                 ("[paths]\nqueries = []\n", r"paths\.queries"),
                 ('artifact_path = "build"\n', "artifact_path"),
             ):

@@ -1,11 +1,10 @@
-import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from support import FIXTURES, configure_lake, run_flame, workspace, write
+from support import FIXTURES, configure_lake, run_flame, write
 
-from flame.sql_export import export_project_sql
+from flame.package import FlamePackage
 
 
 class ModelLinkingTests(unittest.TestCase):
@@ -62,9 +61,9 @@ models:
             )
             result = run_flame(root, "build", "analytics.mart")
             self.assertEqual(result.returncode, 0, result.stderr)
-            export = export_project_sql(workspace(root), selected=["analytics.mart"])
+            pkg = FlamePackage.open(root / "target" / "warehouse.flm")
             self.assertEqual(
-                json.loads(export.read_text(encoding="utf-8"))["order"],
+                pkg.manifest.order,
                 [
                     "analytics.extracted",
                     "analytics.intermediate",
@@ -79,6 +78,4 @@ models:
             )
             result = run_flame(root, "build", "analytics.mart")
             self.assertEqual(result.returncode, 1, result.stderr)
-            lock = json.loads((root / "flame.lock").read_text(encoding="utf-8"))
-            self.assertEqual(lock["models"]["analytics.mart"]["status"], "invalid")
             self.assertIn("proofs/Mart.lean", result.stderr)

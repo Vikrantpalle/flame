@@ -10,10 +10,12 @@ import click
 
 from .bright import TranslationError, bind_query, lower_query, parse_sql_text
 from .bright.emit import emit_queries
+from .build import build_package, package_status
 from .catalog import CatalogError, load_project_catalog
 from .catalog_emit import emit_catalog_lean
 from .config import PROJECT_FILE, ProjectConfig, ProjectError
-from .sql_export import export_project_sql
+from .package import PackageError
+from .runtime.cli import run_group
 from .translate import discover_workspace, parse_model_header, select_models
 from .verify import verify_project
 
@@ -47,7 +49,15 @@ def main() -> int:
     except click.Abort:
         click.echo("Aborted!", err=True)
         return 1
-    except (OSError, UnicodeError, CatalogError, ProjectError, TranslationError) as error:
+    except (
+        OSError,
+        UnicodeError,
+        CatalogError,
+        PackageError,
+        ProjectError,
+        RuntimeError,
+        TranslationError,
+    ) as error:
         print(error, file=sys.stderr)
         return 1
 
@@ -60,97 +70,100 @@ def _write_source(source: str, output: Path | None) -> None:
         sys.stdout.write(source)
 
 
-def _run_verify(
+@cli.command(help="validate and check project queries, specs, goals, and existing proofs")
+@click.option("--project-dir", type=_PATH, help=_PROJECT_DIR_HELP)
+@click.argument("models", nargs=-1, metavar="[SCHEMA.NAME ...]")
+def check(
     project_dir: Path | None,
     models: tuple[str, ...],
-    *,
-    require_proofs: bool,
-    boundary_path: Path | None,
 ) -> None:
     config = ProjectConfig.find(project_dir)
     workspace = discover_workspace(config)
-    _, lock = verify_project(
+    verification = verify_project(
         workspace,
         selected=models,
-        require_proofs=require_proofs,
+        require_proofs=False,
         fail_on_error=True,
-        boundary_path=boundary_path,
     )
     selected = {str(m) for m in select_models(workspace, models)}
-    for name, entry in lock.models.items():
+    for name, entry in verification.models.items():
         if name in selected:
             click.echo(f"{name}: {entry.status}")
 
 
-@cli.command(help="validate and check project queries, specs, goals, and existing proofs")
+@cli.command(help="verify proofs and create a .flm build package")
 @click.option("--project-dir", type=_PATH, help=_PROJECT_DIR_HELP)
 @click.option(
-    "--boundary",
-    "boundary_path",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="verify sources and locked models against a baseline flame.lock",
+    "--target-dir",
+    type=_PATH,
+    help="directory to write <project>.flm (defaults to target-dir in flame.toml)",
 )
-@click.argument("models", nargs=-1, metavar="[SCHEMA.NAME ...]")
-def check(
-    project_dir: Path | None,
-    boundary_path: Path | None,
-    models: tuple[str, ...],
-) -> None:
-    _run_verify(project_dir, models, require_proofs=False, boundary_path=boundary_path)
-
-
-@cli.command(help="check a project and require verified proofs")
-@click.option("--project-dir", type=_PATH, help=_PROJECT_DIR_HELP)
 @click.option(
-    "--boundary",
-    "boundary_path",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="verify sources and locked models against a baseline flame.lock",
+    "--output",
+    "-o",
+    type=_PATH,
+    help="explicit output .flm package path or directory",
+)
+@click.option(
+    "--allow-unverified",
+    is_flag=True,
+    help="build a .flm package even if proofs are missing or invalid",
 )
 @click.argument("models", nargs=-1, metavar="[SCHEMA.NAME ...]")
 def build(
     project_dir: Path | None,
-    boundary_path: Path | None,
+    target_dir: Path | None,
+    output: Path | None,
+    allow_unverified: bool,
     models: tuple[str, ...],
 ) -> None:
-    _run_verify(project_dir, models, require_proofs=True, boundary_path=boundary_path)
-
-
-@cli.command(help="check current proofs and report their status")
-@click.option("--project-dir", type=_PATH, help=_PROJECT_DIR_HELP)
-@click.argument("models", nargs=-1, metavar="[SCHEMA.NAME ...]")
-def status(project_dir: Path | None, models: tuple[str, ...]) -> None:
+    if target_dir is not None and output is not None:
+        raise click.UsageError("cannot combine --target-dir with --output")
     config = ProjectConfig.find(project_dir)
     workspace = discover_workspace(config)
-    _, lock = verify_project(
+    pkg_path, verification = build_package(
         workspace,
+        output,
+        target_dir=target_dir,
         selected=models,
-        require_proofs=False,
-        fail_on_error=False,
+        allow_unverified=allow_unverified,
     )
     selected = {str(m) for m in select_models(workspace, models)}
-    for name, entry in lock.models.items():
+    for name, entry in verification.models.items():
         if name in selected:
             click.echo(f"{name}: {entry.status}")
+    click.echo(f"built: {pkg_path}")
 
 
-@cli.command("export", help="export verified warehouse SQL to a directory")
+@cli.command(help="report proof status and workspace drift against a built .flm package")
 @click.option("--project-dir", type=_PATH, help=_PROJECT_DIR_HELP)
 @click.option(
-    "--output",
-    "-o",
-    type=click.Path(file_okay=False, path_type=Path),
-    help="override the export-path configured in flame.toml",
+    "--target-dir",
+    type=_PATH,
+    help="directory containing <project>.flm (defaults to target-dir in flame.toml)",
+)
+@click.option(
+    "--package",
+    "-p",
+    "package_path",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="explicit path to a .flm package",
 )
 @click.argument("models", nargs=-1, metavar="[SCHEMA.NAME ...]")
-def export_sql(
+def status(
     project_dir: Path | None,
-    output: Path | None,
+    target_dir: Path | None,
+    package_path: Path | None,
     models: tuple[str, ...],
 ) -> None:
+    if target_dir is not None and package_path is not None:
+        raise click.UsageError("cannot combine --target-dir with --package")
     config = ProjectConfig.find(project_dir)
     workspace = discover_workspace(config)
-    click.echo(export_project_sql(workspace, output, selected=models))
+    for item in package_status(
+        workspace, package_path, target_dir=target_dir, selected=models
+    ):
+        click.echo(item.format_line())
 
 
 @cli.command(help="generate a Lean catalog module for the project")
@@ -210,3 +223,6 @@ def bright(
         numbered=len(trees) > 1,
     )
     _write_source(source, output)
+
+
+cli.add_command(run_group, name="run")

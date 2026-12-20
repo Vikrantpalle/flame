@@ -7,8 +7,9 @@ from pathlib import Path
 from pglast import parse_sql
 from support import FIXTURES, LAKE, configure_lake, workspace, write
 
+from flame.build import build_package
 from flame.config import ProjectError
-from flame.sql_export import export_project_sql, refresh_script
+from flame.package import FlamePackage, ModelResource
 from flame.translate import bind_workspace, emit_lean
 from flame.verify import verify_project
 
@@ -53,40 +54,27 @@ class IncrementalTests(unittest.TestCase):
         self.write("queries/events.sql", HEADER + "SELECT NULL::int4 AS id")
         self.refresh("-- incremental: append", "SELECT NULL::int4 AS id WHERE false")
         project = workspace(self.root)
-        manifest_path = export_project_sql(project, selected=["reporting.events"])
-        export = json.loads(manifest_path.read_text(encoding="utf-8"))
-        self.assertEqual(export["order"], ["reporting.events"])
-        resource = export["resources"]["reporting.events"]
-        self.assertEqual(resource["kind"], "model")
-        self.assertEqual(
-            resource["incremental"],
-            {
-                "strategy": "append",
-                "keys": [],
-                "model_inputs": [],
-            },
-        )
-        self.assertEqual(
-            set(resource["files"]), {"full", "batch", "create", "rebuild", "refresh"}
-        )
-        checked_selects = {
-            "full": self.root / "queries/events.sql",
-            "batch": self.root / "queries/events.incremental.sql",
-        }
-        for action, file in resource["files"].items():
-            with self.subTest(action=action):
-                sql = (manifest_path.parent / file["path"]).read_text(encoding="utf-8")
-                if action in checked_selects:
-                    self.assertEqual(
-                        sql, checked_selects[action].read_text(encoding="utf-8")
-                    )
-                self.assertTrue(parse_sql(sql))
+        package_path, _ = build_package(project, selected=["reporting.events"])
+        pkg = FlamePackage.open(package_path)
+        self.assertEqual(pkg.manifest.order, ["reporting.events"])
+        resource = pkg.manifest.resources["reporting.events"]
+        self.assertEqual(resource.kind, "model")
+        self.assertIsNotNone(resource.incremental)
+        assert resource.incremental is not None
+        self.assertEqual(resource.incremental.strategy, "append")
+        self.assertEqual(resource.incremental.keys, [])
+        self.assertEqual(resource.incremental.model_inputs, [])
+        self.assertIsInstance(resource, ModelResource)
+        assert isinstance(resource, ModelResource)
+        for action_name in ("full", "incremental"):
+            with self.subTest(action=action_name):
+                self.assertTrue(parse_sql(pkg.model_sql("reporting.events", action_name)))
         self.refresh("-- incremental: append", "SELECT id FROM reporting.events")
         project = workspace(self.root)
-        _, lock = verify_project(project, fail_on_error=False)
-        entry = lock.models["reporting.events"]
+        verification = verify_project(project, fail_on_error=False)
+        entry = verification.models["reporting.events"]
         self.assertEqual(entry.status, "invalid")
-        self.assertEqual(entry.incremental_file, "queries/events.incremental.sql")
+        self.assertIsNotNone(entry.incremental_hash)
         self.assertIn(
             ".rows previous",
             (self.root / ".flame/Goals/Reporting/Events.lean").read_text(),
@@ -141,17 +129,15 @@ example : (query bag[b, a]).Allows (fun _ => ∅) [b, a] :=
 """,
                     encoding="utf-8",
                 )
-                model = next(iter(project.models.values()))
-                script = refresh_script(
-                    model,
-                    'SELECT * FROM "reporting"."events"; -- trailing comment',
-                    name,
-                    ("site", "id"),
+                pkg_path, _ = build_package(
+                    project, selected=["reporting.events"], allow_unverified=True
                 )
+                pkg = FlamePackage.open(pkg_path)
+                inc_sql = pkg.model_sql("reporting.events", "incremental")
                 self.assertIn(
-                    'target."site" = batch."site" AND target."id" = batch."id"', script
+                    'target."site" = batch."site" AND target."id" = batch."id"', inc_sql
                 )
-                self.assertTrue(parse_sql(script))
+                self.assertTrue(parse_sql(inc_sql))
                 subprocess.run(
                     [LAKE, "build", "+Goals.Reporting.Events"],
                     cwd=self.root,
@@ -175,9 +161,9 @@ end Proofs.Reporting.Events
 """,
         )
         project = workspace(self.root)
-        _, lock = verify_project(project, require_proofs=True)
-        entry = lock.models["reporting.events"]
-        self.assertIsNone(entry.spec_file)
+        verification = verify_project(project, require_proofs=True)
+        entry = verification.models["reporting.events"]
+        self.assertIsNone(entry.spec_hash)
         self.assertEqual(entry.status, "verified")
         generated = (self.root / ".flame/Goals/Reporting/Events.lean").read_text()
         self.assertIn(".preserves Queries.Reporting.Events.query", generated)

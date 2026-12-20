@@ -1,4 +1,4 @@
-"""Lean spec/proof verification, flame.lock generation, and boundary checks."""
+"""Lean spec and proof verification."""
 
 from __future__ import annotations
 
@@ -6,13 +6,9 @@ import re
 import subprocess
 import uuid
 from collections.abc import Iterable
-from datetime import datetime, timezone
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-
-from pydantic import ValidationError
-
-from flame.utils.validation import InputModel, validation_message
 
 from .catalog import Catalog, CatalogEntry
 from .catalog_emit import fingerprint, table_ids
@@ -22,7 +18,6 @@ from .config import (
     hash_json,
     module_for_path,
     namespace_for_model,
-    parse_model_id,
 )
 from .translate import (
     BoundProject,
@@ -40,27 +35,22 @@ ACCEPTED_PROOF_STATUSES = {"verified", "skipped"}
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 
-class ModelLockEntry(InputModel):
-    query_file: str
+@dataclass(frozen=True)
+class ModelVerification:
     query_hash: str
     schema_fingerprint: str
-    incremental_file: str | None = None
     incremental_hash: str | None = None
-    spec_file: str | None = None
     spec_hash: str | None = None
-    proof_file: str | None = None
     proof_hash: str | None = None
-    status: ProofStatus
+    status: ProofStatus = "missing"
     diagnostic: str | None = None
 
 
-class FlameLock(InputModel):
-    project: str
-    generated_at: str
-    config_hash: str
+@dataclass(frozen=True)
+class VerificationResult:
+    bound: BoundProject
     sources_fingerprint: str
-    model_order: list[str]
-    models: dict[str, ModelLockEntry]
+    models: dict[str, ModelVerification]
 
 
 def sources_fingerprint(catalog: Catalog) -> str:
@@ -86,52 +76,6 @@ def model_schema_fingerprint(entry: CatalogEntry) -> str:
 
 def spec_fingerprint(root: Path, spec: Resource) -> str:
     return hash_json({"files": {spec.relative_path: spec.checksum, **local_import_hashes(root, spec.path)}})
-
-
-def check_boundary(workspace: Workspace, boundary_path: Path) -> None:
-    try:
-        expected = FlameLock.model_validate_json(boundary_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError) as error:
-        raise ProjectError(f"{boundary_path}: {error}") from None
-    except ValidationError as error:
-        raise ProjectError(f"{boundary_path}: {validation_message(error)}") from None
-
-    failures: list[str] = []
-    if (
-        workspace.config.boundary.sources
-        and sources_fingerprint(workspace.catalog) != expected.sources_fingerprint
-    ):
-        failures.append("sources fingerprint does not match locked boundary")
-
-    if workspace.config.boundary_models is not None:
-        target_names = [str(model) for model in sorted(workspace.config.boundary_models)]
-    else:
-        target_names = [
-            name for name, entry in expected.models.items() if entry.spec_hash is not None
-        ]
-
-    for name in target_names:
-        entry = expected.models.get(name)
-        if entry is None:
-            failures.append(f"locked model {name} is missing from boundary lockfile")
-            continue
-        model = parse_model_id(name, boundary_path)
-        if model not in workspace.models:
-            failures.append(f"locked model {name} is missing")
-            continue
-        if model_schema_fingerprint(workspace.models[model]) != entry.schema_fingerprint:
-            failures.append(f"locked model {name}: schema changed")
-        spec = workspace.specs.get(model)
-        current_spec = (
-            spec_fingerprint(workspace.config.root, spec) if spec is not None else None
-        )
-        if current_spec != entry.spec_hash:
-            failures.append(f"locked model {name}: spec changed")
-
-    if failures:
-        raise ProjectError(
-            "boundary check failed:\n" + "\n".join(f"  - {item}" for item in failures)
-        )
 
 
 def _build_modules(workspace: Workspace, modules: Iterable[str]) -> subprocess.CompletedProcess[str]:
@@ -192,12 +136,8 @@ def verify_project(
     selected: Iterable[str] = (),
     require_proofs: bool = False,
     fail_on_error: bool = True,
-    boundary_path: Path | None = None,
-) -> tuple[BoundProject, FlameLock]:
-    """Bind SQL, emit Lean, compile specs and proofs, and write flame.lock."""
-    if boundary_path is not None:
-        check_boundary(workspace, boundary_path)
-
+) -> VerificationResult:
+    """Bind SQL, emit Lean, and compile/audit specs and proofs."""
     selected_models = select_models(workspace, selected)
     bound = bind_workspace(workspace)
     artifacts = emit_lean(workspace, bound)
@@ -242,7 +182,7 @@ def verify_project(
                 failures.append(str(error))
 
     positions = {model: i for i, model in enumerate(bound.order)}
-    lock_models: dict[str, ModelLockEntry] = {}
+    results: dict[str, ModelVerification] = {}
     statuses: dict[ModelId, ProofStatus] = {}
 
     for model in bound.order:
@@ -286,37 +226,20 @@ def verify_project(
                     failures.append(f"{model}: {diagnostic}")
 
         statuses[model] = status
-        lock_models[str(model)] = ModelLockEntry(
-            query_file=query.relative_path,
+        results[str(model)] = ModelVerification(
             query_hash=query.checksum,
             schema_fingerprint=model_schema_fingerprint(workspace.models[model]),
-            incremental_file=incremental.relative_path if incremental else None,
             incremental_hash=incremental.checksum if incremental else None,
-            spec_file=spec.relative_path if spec else None,
             spec_hash=spec_fingerprint(workspace.config.root, spec) if spec else None,
-            proof_file=proof.relative_path if proof else None,
             proof_hash=proof.checksum if proof else None,
             status=status,
             diagnostic=diagnostic,
         )
 
-    lock = FlameLock(
-        project=workspace.config.name,
-        generated_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        config_hash=workspace.config.checksum,
-        sources_fingerprint=sources_fingerprint(workspace.catalog),
-        model_order=[str(model) for model in bound.order],
-        models=dict(sorted(lock_models.items())),
-    )
-
-    lock_file = workspace.config.lock_file
-    lock_file.parent.mkdir(parents=True, exist_ok=True)
-    lock_file.write_text(
-        lock.model_dump_json(indent=2, exclude_none=True) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
-
     if fail_on_error and failures:
         raise ProjectError("\n".join(dict.fromkeys(failures)))
-    return bound, lock
+    return VerificationResult(
+        bound=bound,
+        sources_fingerprint=sources_fingerprint(workspace.catalog),
+        models=dict(sorted(results.items())),
+    )

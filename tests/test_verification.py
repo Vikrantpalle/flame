@@ -1,10 +1,11 @@
 import hashlib
-import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from support import FIXTURES, configure_lake, run_flame, write
+
+from flame.package import FlamePackage
 
 CATALOG = """\
 sources:
@@ -29,7 +30,7 @@ class VerificationTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         configure_lake(self.root)
-        write(self.root, "flame.toml", 'name = "warehouse"\nexport-path = "export"\n')
+        write(self.root, "flame.toml", 'name = "warehouse"\n')
         write(self.root, "catalog.yaml", CATALOG)
         self.query("upstream", "SELECT 1 AS id")
         self.query("report", "SELECT id FROM analytics.upstream")
@@ -47,75 +48,76 @@ class VerificationTests(unittest.TestCase):
             proof = (FIXTURES / f"{model}_proof.lean").read_text(encoding="utf-8")
             write(self.root, f"proofs/{model.title()}.lean", proof)
 
-    def lock(self) -> dict:
-        return json.loads((self.root / "flame.lock").read_text(encoding="utf-8"))
+    def package_path(self) -> Path:
+        return self.root / "target" / "warehouse.flm"
 
-    def flame(self, command: str, *, success: bool = True):
-        result = run_flame(self.root, command, "analytics.report")
+    def flame(self, *args: str, success: bool = True):
+        result = run_flame(self.root, *args, "analytics.report")
         self.assertEqual(
             result.returncode, 0 if success else 1, result.stdout + result.stderr
         )
         return result
 
-    def test_cli_verifies_and_exports_current_sql(self):
+    def test_cli_builds_package_and_tracks_status(self):
         check = self.flame("check")
         self.assertIn("analytics.report: invalid", check.stdout)
-        self.assertEqual(
-            self.lock()["models"]["analytics.upstream"]["status"], "missing"
-        )
+        self.assertFalse(self.package_path().exists())
+
         missing = self.flame("build", success=False)
         self.assertIn("analytics.upstream: proof is missing", missing.stderr)
+        self.assertFalse(self.package_path().exists())
 
         self.install_proofs()
         build = self.flame("build")
         self.assertIn("analytics.report: verified", build.stdout)
-        lock = self.lock()
+        self.assertTrue(self.package_path().is_file())
+
+        pkg = FlamePackage.open(self.package_path())
         self.assertEqual(
-            lock["model_order"], ["analytics.upstream", "analytics.report"]
+            pkg.manifest.order, ["analytics.upstream", "analytics.report"]
         )
         self.assertEqual(
-            {name: entry["status"] for name, entry in lock["models"].items()},
+            {
+                name: res.provenance.proof_status
+                for name, res in pkg.manifest.resources.items()
+            },
             {"analytics.upstream": "verified", "analytics.report": "verified"},
         )
         status = self.flame("status")
         self.assertEqual(status.stdout.strip(), "analytics.report: verified")
 
-        manifest = Path(self.flame("export").stdout.strip())
-        self.assertEqual(manifest, self.root / "export/manifest.json")
-        bundle = json.loads(manifest.read_bytes())
-        self.assertEqual(bundle["order"], lock["model_order"])
-        for model, action in (("upstream", "full"), ("report", "query")):
-            with self.subTest(model=model):
-                entry = bundle["resources"][f"analytics.{model}"]["files"][action]
-                sql = (manifest.parent / entry["path"]).read_bytes()
-                self.assertEqual(sql, (self.root / f"queries/{model}.sql").read_bytes())
-                expected = f"sha256:{hashlib.sha256(sql).hexdigest()}"
-                self.assertEqual(entry["sha256"], expected)
-                self.assertEqual(
-                    lock["models"][f"analytics.{model}"]["query_hash"], expected
-                )
+        report_sql = pkg.query_sql("analytics.report").encode("utf-8")
+        self.assertEqual(report_sql, (self.root / "queries/report.sql").read_bytes())
+        self.assertEqual(
+            pkg.manifest.resources["analytics.report"].provenance.query_hash,
+            f"sha256:{hashlib.sha256(report_sql).hexdigest()}",
+        )
+        upstream_src = (self.root / "queries/upstream.sql").read_bytes()
+        self.assertEqual(
+            pkg.manifest.resources["analytics.upstream"].provenance.query_hash,
+            f"sha256:{hashlib.sha256(upstream_src).hexdigest()}",
+        )
+        self.assertIn("SELECT 1 AS id", pkg.model_sql("analytics.upstream", "full"))
 
-        published = {
-            path.relative_to(manifest.parent): path.read_bytes()
-            for path in manifest.parent.rglob("*")
-            if path.is_file()
-        }
+        published = self.package_path().read_bytes()
         self.query("upstream", "SELECT 2 AS id")
-        self.flame("export", success=False)
-        updated = self.lock()["models"]
-        self.assertEqual(updated["analytics.upstream"]["status"], "invalid")
-        self.assertEqual(updated["analytics.report"]["status"], "invalid")
-        self.assertIn(
-            "Unverified dependencies: analytics.upstream",
-            updated["analytics.report"]["diagnostic"],
+
+        stale = self.flame("status")
+        self.assertIn("analytics.report: verified (stale: upstream changed)", stale.stdout)
+
+        self.flame("build", success=False)
+        self.assertEqual(self.package_path().read_bytes(), published)
+
+        unverified = self.flame("build", "--allow-unverified")
+        self.assertIn("analytics.report: invalid", unverified.stdout)
+        rebuilt = FlamePackage.open(self.package_path())
+        self.assertEqual(
+            rebuilt.manifest.resources["analytics.upstream"].provenance.proof_status,
+            "invalid",
         )
         self.assertEqual(
-            published,
-            {
-                path.relative_to(manifest.parent): path.read_bytes()
-                for path in manifest.parent.rglob("*")
-                if path.is_file()
-            },
+            rebuilt.manifest.resources["analytics.report"].provenance.proof_status,
+            "invalid",
         )
 
     def test_proof_audit_rejects_sorry_and_custom_axioms(self):
@@ -141,6 +143,3 @@ end Proofs.Analytics.Report
                 )
                 result = self.flame("build", success=False)
                 self.assertIn(f"proof uses unapproved axioms: {axiom}", result.stderr)
-                self.assertEqual(
-                    self.lock()["models"]["analytics.report"]["status"], "invalid"
-                )

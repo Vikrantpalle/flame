@@ -3,7 +3,7 @@
 from flame.catalog import Catalog
 
 from .bind import bind_query
-from .block import Query, relation_inputs
+from .block import Query, relation_inputs, source_inputs
 from .emit import emit_lean as _emit_lean
 from .errors import TranslationError
 from .lower import lower_query
@@ -46,4 +46,5 @@ __all__ = [
     "parse_sql_file",
     "parse_sql_text",
     "relation_inputs",
+    "source_inputs",
 ]

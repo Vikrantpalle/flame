@@ -291,8 +291,7 @@ class Query:
         return self.body.sliced
 
 
-def relation_inputs(query: Query) -> tuple[CatalogEntry, ...]:
-    """Return referenced non-source catalog relations in first-use order."""
+def _collect_relations(query: Query, *, only: Literal["sources", "models"]) -> tuple[CatalogEntry, ...]:
     entries: dict[tuple[str, str], CatalogEntry] = {}
     visited_ctes: set[int] = set()
 
@@ -314,7 +313,8 @@ def relation_inputs(query: Query) -> tuple[CatalogEntry, ...]:
 
     def visit_from(item: FromItem, ctes: dict[int, CteDef]) -> None:
         if isinstance(item, RelationRef):
-            if item.entry.role != "source":
+            is_source = item.entry.role == "source"
+            if (only == "sources") == is_source:
                 entries[item.entry.key] = item.entry
         elif isinstance(item, CteRef):
             if item.cte_id not in visited_ctes and item.cte_id in ctes:
@@ -330,3 +330,13 @@ def relation_inputs(query: Query) -> tuple[CatalogEntry, ...]:
 
     visit_query(query, {})
     return tuple(entries.values())
+
+
+def relation_inputs(query: Query) -> tuple[CatalogEntry, ...]:
+    """Return referenced non-source catalog relations in first-use order."""
+    return _collect_relations(query, only="models")
+
+
+def source_inputs(query: Query) -> tuple[CatalogEntry, ...]:
+    """Return referenced physical source tables in first-use order."""
+    return _collect_relations(query, only="sources")

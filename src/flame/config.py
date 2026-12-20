@@ -104,17 +104,6 @@ class PathsConfig(InputModel):
     exclude: list[Pattern] = Field(default_factory=list)
 
 
-class BoundaryConfig(InputModel):
-    sources: bool = True
-    models: list[ModelName] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def unique_models(self) -> Self:
-        if len(set(self.models)) != len(self.models):
-            raise ValueError("duplicate model in boundary.models")
-        return self
-
-
 class VerifyConfig(InputModel):
     models: list[ModelName] = Field(default_factory=list)
     lake: Omittable[str] = None
@@ -129,9 +118,8 @@ class VerifyConfig(InputModel):
 class ProjectConfig(InputModel):
     name: ProjectName
     artifact_path: Directory = Field(default=".flame", alias="artifact-path")
-    export_path: Omittable[Directory] = Field(default=None, alias="export-path")
+    target_path: Directory = Field(default="target", alias="target-dir")
     paths: PathsConfig = Field(default_factory=PathsConfig)
-    boundary: BoundaryConfig = Field(default_factory=BoundaryConfig)
     verify: VerifyConfig = Field(default_factory=VerifyConfig)
 
     _root: Path = PrivateAttr()
@@ -177,20 +165,12 @@ class ProjectConfig(InputModel):
         return self._root / self.artifact_path
 
     @property
-    def export_dir(self) -> Path:
-        if self.export_path is not None:
-            return self._root / self.export_path
-        return self.artifact_dir / "export"
+    def target_dir(self) -> Path:
+        return self._root / self.target_path
 
     @property
-    def lock_file(self) -> Path:
-        return self._root / "flame.lock"
-
-    @property
-    def boundary_models(self) -> tuple[ModelId, ...] | None:
-        if "models" not in self.boundary.model_fields_set:
-            return None
-        return tuple(parse_model_id(value, self._config_path) for value in self.boundary.models)
+    def package_file(self) -> Path:
+        return self.target_dir / f"{self.name}.flm"
 
     @property
     def default_models(self) -> tuple[str, ...]:
@@ -240,8 +220,8 @@ def is_excluded(config: ProjectConfig, path: Path) -> bool:
     if any(part in BUILTIN_EXCLUDES for part in relative_path.parts):
         return True
     artifact_rel = Path(config.artifact_path)
-    export_rel = Path(config.export_path) if config.export_path else artifact_rel / "export"
-    if relative_path.is_relative_to(artifact_rel) or relative_path.is_relative_to(export_rel):
+    target_rel = Path(config.target_path)
+    if relative_path.is_relative_to(artifact_rel) or relative_path.is_relative_to(target_rel):
         return True
     for parent in resolved.parents:
         if parent == config.root:
