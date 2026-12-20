@@ -57,12 +57,12 @@ def catalog : Catalog := ⟨TableId, table⟩
 
 def fixture : DatabaseInstance catalog
   | .events =>
-    [ row[(1 : Int), "e1", (1 : Int32), some (10 : Int)]
-    , row[(1 : Int), "e2", (2 : Int32), some (10 : Int)]
-    , row[(1 : Int), "e3", (3 : Int32), none] ]
+    bag[ row[(1 : Int), "e1", (1 : Int32), some (10 : Int)]
+       , row[(1 : Int), "e2", (2 : Int32), some (10 : Int)]
+       , row[(1 : Int), "e3", (3 : Int32), none] ]
   | .shots =>
-    [ row[(1 : Int), "e1", some (PgNumeric.ofScaled 25 2), (97 : Int32)]
-    , row[(1 : Int), "e2", some (PgNumeric.ofScaled 50 2), (100 : Int32)] ]
+    bag[ row[(1 : Int), "e1", some (PgNumeric.ofScaled 25 2), (97 : Int32)]
+       , row[(1 : Int), "e2", some (PgNumeric.ofScaled 50 2), (100 : Int32)] ]
 """
 
 
@@ -116,11 +116,11 @@ def timelineSpec : ResultSpec catalog OutSchema :=
 example : timelineSpec.allows fixture
     [ row[(1 : Int), "e2", some (PgNumeric.ofScaled 50 2), some (PgNumeric.ofScaled 75 2)]
     , row[(1 : Int), "e1", some (PgNumeric.ofScaled 25 2), some (PgNumeric.ofScaled 25 2)] ] := by
-  change List.Perm _ _
+  simp [timelineSpec]
   decide
 
 -- leftJoin automatically makes right-hand columns nullable and pads unmatched rows with none
-def leftJoinedOutcomes (db : DatabaseInstance catalog) : List (String × Option Int32) :=
+def leftJoinedOutcomes (db : DatabaseInstance catalog) : Bag (String × Option Int32) :=
   let events := (fromTable db .events).as "e"
   let shots  := (fromTable db .shots).as "s"
   (leftJoin events shots
@@ -129,7 +129,7 @@ def leftJoinedOutcomes (db : DatabaseInstance catalog) : List (String × Option 
       (col! r "e.event_id", col! r "s.outcome_id")
 
 example : leftJoinedOutcomes fixture =
-    [("e1", some 97), ("e2", some 100), ("e3", none)] := by
+    bag[("e1", some 97), ("e2", some 100), ("e3", none)] := by
   decide
 
 -- whereIn, whereNotIn, groupBy, count, countIf, sumInt, sumNumeric, between
@@ -143,18 +143,18 @@ example :
 example :
     let events := fromTable fixture .events
     let groups := groupBy events (fun e => col! e "team_id")
-    groups.map (fun (k, g) => (k, count g)) = [(some (10 : Int), 2), (none, 1)] := by
+    groups.map (fun (k, g) => (k, count g)) = bag[(some (10 : Int), 2), (none, 1)] := by
   decide
 
 example :
     let shots := fromTable fixture .shots
     countIf shots (fun s => col! s "outcome_id" == 97) = 1 ∧
-    sumInt [1, 2, 3] = 6 ∧
-    sumNumeric [some (PgNumeric.ofScaled 25 2), none, some (PgNumeric.ofScaled 50 2)] =
+    sumInt bag[1, 2, 3] = 6 ∧
+    sumNumeric bag[some (PgNumeric.ofScaled 25 2), none, some (PgNumeric.ofScaled 50 2)] =
       some (PgNumeric.ofScaled 75 2) ∧
-    sumNumeric [none, none] = none ∧
-    sumNumericAll [some (PgNumeric.ofScaled 25 2), none] = none ∧
-    sumNumericAll [] = some PgNumeric.zero ∧
+    sumNumeric bag[none, none] = none ∧
+    sumNumericAll bag[some (PgNumeric.ofScaled 25 2), none] = none ∧
+    sumNumericAll (∅ : Bag (Option PgNumeric)) = some PgNumeric.zero ∧
     between (2 : Int32) 1 4 = true ∧
     between (5 : Int32) 1 4 = false := by
   decide
@@ -177,8 +177,8 @@ example :
     let ev  := (fromTable fixture .events).as "e"
     let rejoined := innerJoin cte ev (fun c => col! c "c.event_id") (fun e => col! e "e.event_id")
     rejoined.map (fun r => (col! r "c.event_id", col! r "c.xg", col! r "e.event_index")) =
-      [ ("e1", some (PgNumeric.ofScaled 25 2), (1 : Int32))
-      , ("e2", some (PgNumeric.ofScaled 50 2), (2 : Int32)) ] := by
+      bag[ ("e1", some (PgNumeric.ofScaled 25 2), (1 : Int32))
+         , ("e2", some (PgNumeric.ofScaled 50 2), (2 : Int32)) ] := by
   decide
 
 -- Spec.ordered, Spec.exact, assuming
@@ -347,16 +347,18 @@ theorem joinPlan_satisfies (matchId : Int) :
         apply Bool.eq_iff_iff.mpr
         simp only [Bool.and_eq_true, beq_iff_eq]
         exact ⟨fun ⟨a, b⟩ => ⟨a.symm, b.symm⟩, fun ⟨a, b⟩ => ⟨a.symm, b.symm⟩⟩)
-  simpa [joinPlan, NamedTable.toRows, List.map_map, Function.comp_def] using
+  simpa [joinPlan, NamedTable.toRows, Function.comp_def] using
     planHasBag_project hjoin _ (fun r => Row.cons (r.get (ColumnRef.at 1)) (Row.cons (r.get (ColumnRef.at 6)) .nil))
       (fun r => rfl)
 
--- Perm, aggregate, key, and window bridge sanity checks
+-- Bag equality, aggregate, and key sanity checks
 example {xs ys : List (Option PgNumeric)} (h : xs.Perm ys) :
-    sumNumeric xs = sumNumeric ys ∧ sumNumericAll xs = sumNumericAll ys :=
-  ⟨perm_sumNumeric h, perm_sumNumericAll h⟩
+    sumNumeric (Bag.ofList xs) = sumNumeric (Bag.ofList ys) ∧
+    sumNumericAll (Bag.ofList xs) = sumNumericAll (Bag.ofList ys) := by
+  rw [Bag.sound h]
+  exact ⟨rfl, rfl⟩
 
-example (xs : List Int) (p : Int → Bool) :
+example (xs : Bag Int) (p : Int → Bool) :
     countIf xs p = sumInt (xs.map fun x => if p x then 1 else 0) :=
   countIf_eq_sumInt_ite xs p
 
@@ -372,4 +374,30 @@ end StdTest
         )
         result = run_lean(source)
         self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_bag_hides_order_and_supports_decidable_equality(self):
+        ok_source = (
+            BASE_CATALOG
+            + """
+example : bag[(1 : Int), 2, 1] = bag[(2 : Int), 1, 1] := by decide
+example : bag[(1 : Int), 2] ≠ bag[(1 : Int), 2, 2] := by decide
+example : (bag[(1 : Int), 2] + bag[3]) = bag[3, 1, 2] := by decide
+end StdTest
+"""
+        )
+        ok_res = run_lean(ok_source)
+        self.assertEqual(ok_res.returncode, 0, ok_res.stdout)
+
+        # Order-dependent List operations must not typecheck on source tables or NamedTables.
+        bad_source = (
+            BASE_CATALOG
+            + """
+def bad (db : DatabaseInstance catalog) :=
+  (fromTable db .events).head?
+end StdTest
+"""
+        )
+        bad_res = run_lean(bad_source)
+        self.assertNotEqual(bad_res.returncode, 0)
+
 

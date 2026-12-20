@@ -27,7 +27,7 @@ def render_plan(source: Plan, names: RenderNames) -> str:
 
     node = source.node
     if isinstance(node, plan.Unit):
-        return "(.rows [Row.nil])"
+        return "(.rows (Bag.singleton Row.nil))"
     if isinstance(node, plan.Scan):
         return f"(.scan (c := catalog) TableId.{names.tables[node.key]})"
     if isinstance(node, plan.ModelRows):

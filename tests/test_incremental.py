@@ -106,8 +106,8 @@ class IncrementalTests(unittest.TestCase):
         )
         self.write("queries/events.sql", HEADER + "SELECT * FROM sales.events")
         for name, duplicate, repeated_target in [
-            ("merge", "none", "some [updated, updated]"),
-            ("delete+insert", "some [b, updated, updated]", "some [updated]"),
+            ("merge", "none", "some bag[updated, updated]"),
+            ("delete+insert", "some bag[b, updated, updated]", "some bag[updated]"),
         ]:
             with self.subTest(strategy=name):
                 self.refresh(
@@ -130,14 +130,14 @@ private abbrev a := row 1 (some 1) 10
 private abbrev b := row 2 (some 1) 10
 private abbrev updated := row 1 (some 1) 20
 private abbrev missingId := row 1 none 10
-example : strategy.apply [b, a] [updated] = some [b, updated] := by decide
-example : strategy.apply [b, a] [updated, updated] = {duplicate} := by decide
-example : strategy.apply [a, a] [updated] = {repeated_target} := by decide
-example : strategy.apply [b] [a] = some [b, a] := by decide
-example : strategy.apply [a] [] = some [a] := by decide
-example : strategy.apply [missingId] [missingId] = some [missingId, missingId] := by decide
-example : (query [b, a]).Allows (fun _ => []) [b, a] :=
-  ⟨[b, a], ⟨[b, a], .refl _, .refl _⟩, .refl _⟩
+example : strategy.apply bag[b, a] bag[updated] = some bag[b, updated] := by decide
+example : strategy.apply bag[b, a] bag[updated, updated] = {duplicate} := by decide
+example : strategy.apply bag[a, a] bag[updated] = {repeated_target} := by decide
+example : strategy.apply bag[b] bag[a] = some bag[b, a] := by decide
+example : strategy.apply bag[a] bag[] = some bag[a] := by decide
+example : strategy.apply bag[missingId] bag[missingId] = some bag[missingId, missingId] := by decide
+example : (query bag[b, a]).Allows (fun _ => ∅) [b, a] :=
+  ⟨bag[b, a], ⟨bag[b, a], rfl, rfl⟩, rfl⟩
 """,
                     encoding="utf-8",
                 )
@@ -213,19 +213,19 @@ end Proofs.Reporting.Events
             """
 import Goals.Reporting.Events
 open FlameCore Catalog Catalog.Models.Reporting.Events
-private def db : DatabaseInstance catalog := fun _ => []
+private def db : DatabaseInstance catalog := fun _ => ∅
 private def item (id : Int32) : Row OutputSchema := .cons (1 : Int32) (.cons id .nil)
 
 -- The merge updates site 1, but removes an old row with id 1 even though
 -- the batch only contains id 2. That violates the declared output scope.
 example : ¬ Goals.Reporting.Events.ProducesChangeGoal := by
   intro goal
-  have full : Queries.Reporting.Events.query.asRelation db [item 1] :=
-    ⟨[item 1], ⟨[.nil], .refl _, .refl _⟩, .refl _⟩
-  have batch : (Incremental.Reporting.Events.query [item 1]).Allows db [item 2] :=
-    ⟨[.nil], .refl _, .refl _⟩
-  have h := goal db db trivial trivial ⟨⟨[], .refl _⟩⟩ [item 1] full [item 2] batch [item 2] (by decide)
-  have impossible := h.length_eq
+  have full : Queries.Reporting.Events.query.asRelation db bag[item 1] :=
+    ⟨[item 1], ⟨bag[.nil], rfl, rfl⟩, rfl⟩
+  have batch : (Incremental.Reporting.Events.query bag[item 1]).asRelation db bag[item 2] :=
+    ⟨[item 2], ⟨bag[.nil], rfl, rfl⟩, rfl⟩
+  have h := goal db db trivial trivial ⟨⟨∅, rfl⟩⟩ bag[item 1] full bag[item 2] batch bag[item 2] (by decide)
+  have impossible := congrArg Bag.length h
   change 1 = 0 at impossible
   contradiction
 """,

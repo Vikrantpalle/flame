@@ -11,9 +11,10 @@ inductive QueryResult (c : Catalog) : RowSchema → Type where
 def QueryResult.Allows (db : DatabaseInstance c) : QueryResult c s → List (Row s) → Prop
   | .slice offset limit child, rows =>
     ∃ input, child.Allows db input ∧ sliceRows offset limit input = rows
-  | .unordered q, rows => q.Allows db rows
+  | .unordered q, rows => q.Allows db (Bag.ofList rows)
   | .ordered (s := input) q keys fields, rows =>
-    ∃ sorted : List (Row input), q.Allows db sorted ∧ sorted.Pairwise (fun a b => precedes keys a b = true) ∧
+    ∃ sorted : List (Row input), q.Allows db (Bag.ofList sorted) ∧
+      sorted.Pairwise (fun a b => precedes keys a b = true) ∧
       sorted.map fields.eval = rows
 
 def QueryResult.Equivalent (a b : QueryResult c s) : Prop :=

@@ -596,7 +596,7 @@ def _goal_source(
 
     def row_binders(upstreams: Sequence[ModelId], suffix: str = "") -> list[str]:
         return [
-            f"({name}{suffix} : List (Row {schema}))"
+            f"({name}{suffix} : Bag (Row {schema}))"
             for name, schema in _input_binders(upstreams, input_names, catalog_module).values()
         ]
 

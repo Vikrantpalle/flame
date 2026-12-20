@@ -25,13 +25,15 @@ Instead of evaluating a query to a single fixed list, FlameCore defines the set
 of outputs a query is allowed to produce on a given database (`Plan.Allows` and
 `QueryResult.Allows`). This naturally captures:
 
-- **Multiset (bag) semantics**: duplicate rows are preserved, while internal
-  evaluation order is ignored.
-- **Ordering and ties**: sorted `QueryResult` values constrain order where sort
-  keys differ, leave tie order unconstrained, and allow sorting by columns
-  omitted from the final output.
+- **Multiset (bag) semantics**: source tables (`DatabaseInstance`), intermediate
+  plans (`Plan.Allows`), upstream relation inputs, and incremental snapshots use
+  `Bag` (`Quotient List.Perm`), so duplicate counts are preserved while order is
+  unobservable by construction.
+- **Ordering and ties**: sorted `QueryResult` values produce `List (Row s)` that
+  constrain order where sort keys differ, leave tie order unconstrained, and
+  allow sorting by columns omitted from the final output.
 - **Shared intermediate results**: a materialized subquery or CTE picks one
-  allowed result and reuses that same choice everywhere it is referenced.
+  allowed result bag and reuses that same choice everywhere it is referenced.
 
 ### Independent specifications
 
@@ -62,7 +64,7 @@ updated database. Models can also prove how their own output changes
 
 ## Layout
 
-- `FlameCore/Model/` — typed schemas, rows, expressions, relational plans, and query result semantics.
+- `FlameCore/Model/` — typed schemas, rows, bags, expressions, relational plans, and query result semantics.
 - `FlameCore/Spec.lean` — independent query specifications (`ResultSpec`) and refinement (`Satisfies`, `SatisfiesUnder`).
 - `FlameCore/Incremental.lean` — refresh strategies, change contracts, transitions, and incremental preservation.
 - `FlameCore/Proof/` — reusable lemmas for proofs over expressions, plans, results, and incremental updates.

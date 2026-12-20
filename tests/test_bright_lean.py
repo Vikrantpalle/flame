@@ -144,15 +144,15 @@ open FlameCore
 abbrev S := (table .flame_fixture_orders).schema
 def item (id : Int32) (customer : Option Int32) (active : Option Bool) : Row S :=
   .cons id (.cons customer (.cons active .nil))
-def fixture (rows : List (Row S)) : DatabaseInstance catalog
+def fixture (rows : Bag (Row S)) : DatabaseInstance catalog
   | .flame_fixture_orders => rows
-example : ValidInstance (fixture [item 1 (some 2) none, item 1 (some 3) none]) := by
+example : ValidInstance (fixture bag[item 1 (some 2) none, item 1 (some 3) none]) := by
   constructor <;> simp [PrimaryKey, UniqueKey, fixture] <;> decide
-example (h : ValidInstance (fixture [item 1 none none])) : False := by
+example (h : ValidInstance (fixture bag[item 1 none none])) : False := by
   have hp := h.flame_fixture_orders_primary.1
   have impossible := hp (item 1 none none) (by simp [fixture])
   contradiction
-example (h : ValidInstance (fixture [item 1 (some 2) (some true), item 2 (some 3) (some true)])) : False := by
+example (h : ValidInstance (fixture bag[item 1 (some 2) (some true), item 2 (some 3) (some true)])) : False := by
   have hu := h.flame_fixture_orders_unique0
   change [true, true].Nodup at hu
   simp at hu
@@ -393,7 +393,7 @@ private def tupleRows : List (Row [⟨.int4, false⟩, ⟨.int4, true⟩, ⟨.bo
   , .cons (12 : Int32) (.cons none (.cons (some false) .nil)) ]
 
 private def tupleFixture : DatabaseInstance catalog
-  | .flame_fixture_orders => tupleRows
+  | .flame_fixture_orders => Bag.ofList tupleRows
 
 private def outRow (id : Int32) (a b : Option Bool) :
     Row [⟨.int4, false⟩, ⟨.bool, true⟩, ⟨.bool, true⟩] :=
@@ -409,7 +409,7 @@ example : query0.Allows tupleFixture
     , outRow 11 none none
     , outRow 12 (some false) (some true) ] := by
   refine ⟨tupleRows, ?_, by decide, rfl⟩
-  exact .refl _
+  rfl
 
 -- Active rows in tupleFixture are (10, 7) and (11, NULL).
 example : query1.Allows tupleFixture
@@ -424,9 +424,9 @@ example : query1.Allows tupleFixture
         (Plan.filter (ScalarExpr.col (ColumnRef.at 2))
           (Plan.scan (c := catalog) .flame_fixture_orders))).Allows
       tupleFixture
-      [ .cons (10 : Int32) (.cons (some (7 : Int32)) .nil)
-      , .cons (11 : Int32) (.cons none .nil) ] :=
-    ⟨[tupleRows[0], tupleRows[2]], ⟨tupleRows, .refl _, .refl _⟩, .refl _⟩
+      bag[ .cons (10 : Int32) (.cons (some (7 : Int32)) .nil)
+         , .cons (11 : Int32) (.cons none .nil) ] :=
+    ⟨bag[tupleRows[0], tupleRows[2]], ⟨Bag.ofList tupleRows, rfl, rfl⟩, rfl⟩
   let step1 : List (Row ([⟨.int4, false⟩, ⟨.int4, true⟩, ⟨.bool, true⟩] ++ [⟨.bool, true⟩])) :=
     [ tupleRows[0].append (.cons (some true) .nil)
     , tupleRows[1].append (.cons none .nil)
@@ -438,9 +438,9 @@ example : query1.Allows tupleFixture
     , step1[2].append (.cons none .nil)
     , step1[3].append (.cons (some false) .nil) ]
   refine ⟨step2, ?_, by decide, rfl⟩
-  refine ⟨step1, ⟨tupleRows, .refl _, step1, ?_, .refl _⟩, step2, ?_, .refl _⟩
-  · exact ⟨⟨_, hInner, rfl⟩, ⟨_, hInner, rfl⟩, ⟨_, hInner, rfl⟩, ⟨_, hInner, rfl⟩, trivial⟩
-  · exact ⟨⟨_, hInner, rfl⟩, ⟨_, hInner, rfl⟩, ⟨_, hInner, rfl⟩, ⟨_, hInner, rfl⟩, trivial⟩
+  refine ⟨Bag.ofList step1, ⟨Bag.ofList tupleRows, rfl, tupleRows, step1, rfl, rfl, ?_⟩, step1, step2, rfl, rfl, ?_⟩
+  · exact ⟨⟨_, _, hInner, rfl, rfl⟩, ⟨_, _, hInner, rfl, rfl⟩, ⟨_, _, hInner, rfl, rfl⟩, ⟨_, _, hInner, rfl, rfl⟩, trivial⟩
+  · exact ⟨⟨_, _, hInner, rfl, rfl⟩, ⟨_, _, hInner, rfl, rfl⟩, ⟨_, _, hInner, rfl, rfl⟩, ⟨_, _, hInner, rfl, rfl⟩, trivial⟩
 
 end GeneratedSQL
 """

@@ -1,3 +1,4 @@
+import FlameCore.Model.Bag
 import FlameCore.Model.Rows
 
 namespace FlameCore
@@ -11,13 +12,13 @@ structure Catalog where
   TableId : Type
   table : TableId → TableDef
 
-abbrev DatabaseInstance (c : Catalog) := (id : c.TableId) → List (Row (c.table id).schema)
+abbrev DatabaseInstance (c : Catalog) := (id : c.TableId) → Bag (Row (c.table id).schema)
 
 /-- A missing key represents a tuple containing at least one SQL NULL. -/
-def UniqueKey (rows : List α) (key : α → Option β) : Prop :=
+def UniqueKey (rows : Bag α) (key : α → Option β) : Prop :=
   (rows.filterMap key).Nodup
 
-def PrimaryKey (rows : List α) (key : α → Option β) : Prop :=
+def PrimaryKey (rows : Bag α) (key : α → Option β) : Prop :=
   (∀ row ∈ rows, (key row).isSome = true) ∧ UniqueKey rows key
 
 end FlameCore

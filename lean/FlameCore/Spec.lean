@@ -39,18 +39,29 @@ def ResultSpec.assuming (spec : ResultSpec c s)
 /-- Read the visible output as a table, preserving labels and duplicate rows. -/
 def ResultSpec.asRelation (spec : ResultSpec c s) : ResultSpec c s :=
   { spec with allows := fun db rows =>
-      ∃ output, spec.allows db output ∧ rows.Perm output }
+      ∃ output, spec.allows db output ∧ Bag.ofList rows = Bag.ofList output }
 
 /-- Read a query's visible output as a bag, preserving duplicate counts. -/
 def QueryResult.asRelation (query : QueryResult c s) (db : DatabaseInstance c)
-    (rows : List (Row s)) : Prop :=
-  ∃ output, query.Allows db output ∧ rows.Perm output
+    (rows : Bag (Row s)) : Prop :=
+  ∃ output, query.Allows db output ∧ Bag.ofList output = rows
+
+/-- For an unordered query, reading as a relation is identical to the underlying plan's bag semantics. -/
+@[simp] theorem QueryResult.asRelation_unordered (p : Plan c s) (db : DatabaseInstance c)
+    (rows : Bag (Row s)) :
+    (QueryResult.unordered p).asRelation db rows ↔ p.Allows db rows := by
+  constructor
+  · rintro ⟨output, h, rfl⟩
+    exact h
+  · intro h
+    obtain ⟨xs, rfl⟩ := Bag.exists_rep rows
+    exact ⟨xs, h, rfl⟩
 
 /-- For an exact ordered output, table reads allow exactly its permutations. -/
 theorem ResultSpec.asRelation_allows_of_exact (spec : ResultSpec c s)
     (db : DatabaseInstance c) (expected rows : List (Row s))
     (exactOutput : ∀ xs, spec.allows db xs ↔ xs = expected) :
-    spec.asRelation.allows db rows ↔ rows.Perm expected := by
+    spec.asRelation.allows db rows ↔ Bag.ofList rows = Bag.ofList expected := by
   constructor
   · rintro ⟨xs, hx, hp⟩
     exact (exactOutput xs |>.mp hx) ▸ hp
@@ -59,9 +70,9 @@ theorem ResultSpec.asRelation_allows_of_exact (spec : ResultSpec c s)
 
 theorem ResultSpec.asRelation_allows_of_perm_closed (spec : ResultSpec c s)
     (db : DatabaseInstance c) (rows : List (Row s))
-    (closed : ∀ (xs ys : List (Row s)), xs.Perm ys → spec.allows db ys → spec.allows db xs) :
+    (closed : ∀ (xs ys : List (Row s)), Bag.ofList xs = Bag.ofList ys → spec.allows db ys → spec.allows db xs) :
     spec.asRelation.allows db rows ↔ spec.allows db rows :=
-  ⟨fun ⟨ys, h, p⟩ => closed rows ys p h, fun h => ⟨rows, h, List.Perm.refl _⟩⟩
+  ⟨fun ⟨ys, h, p⟩ => closed rows ys p h, fun h => ⟨rows, h, rfl⟩⟩
 
 /-- Every result allowed by the query must be allowed by the spec, with equal column labels. -/
 def QueryResult.Satisfies (query : QueryResult c s) (columnNames : List String)

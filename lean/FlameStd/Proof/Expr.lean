@@ -31,11 +31,13 @@ theorem sqlOr_foldl_getD_false (xs : List α) (f : α → Option Bool) (init : O
     simp only [List.foldl_cons, List.any_cons, ih, sqlOr_getD_false, Bool.or_assoc]
 
 @[simp] theorem subquery_member_getD_false
-    (row : Row s) (rows : List (Row t)) (eq : ScalarExpr (s ++ t) ⟨.bool, n⟩) :
-    ((SubqueryTest.member eq).eval row rows).getD false =
+    (row : Row s) (rows : Bag (Row t)) (eq : ScalarExpr (s ++ t) ⟨.bool, n⟩) :
+    (SubqueryTest.evalMember row rows eq).getD false =
       rows.any fun r => eq.keeps (row.append r) := by
-  simpa [SubqueryTest.eval, ScalarExpr.keeps] using
-    sqlOr_foldl_getD_false rows (fun r => Cell.toOption n (eq.eval (row.append r))) (some false)
+  induction rows using Bag.inductionOn with
+  | h xs =>
+    simpa [SubqueryTest.evalMember, ScalarExpr.keeps] using
+      sqlOr_foldl_getD_false xs (fun r => Cell.toOption n (eq.eval (row.append r))) (some false)
 
 /-! ### `ScalarExpr.keeps` simplification rules -/
 

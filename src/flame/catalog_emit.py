@@ -187,7 +187,7 @@ def _model_interface(namespace: str, model: CatalogEntry):
             if contract.kind == "scoped" else ""
         )
         declarations.append(
-            f"def producesChange {changed}(before after : List (Row OutputSchema)) : Prop :=\n"
+            f"def producesChange {changed}(before after : Bag (Row OutputSchema)) : Prop :=\n"
             + indent(predicate, "  ")
         )
         step = "ChangeStep.ofScoped producesChange" if contract.kind == "scoped" else "ChangeStep.ofPred producesChange"

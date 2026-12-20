@@ -157,8 +157,8 @@ example (cs : (String × Int32) → Bool) (ci : Int32 → Bool)
   h.raw_appended_change
 
 open Catalog.Models.Public.Scoped in
-example (h : producesChange (fun _ => false) [.cons (1 : Int32) (.cons (some "a") .nil)] []) : False := by
-  have impossible := h.length_eq
+example (h : producesChange (fun _ => false) bag[.cons (1 : Int32) (.cons (some "a") .nil)] ∅) : False := by
+  have impossible := congrArg Bag.length h
   change 1 = 0 at impossible
   contradiction
 """

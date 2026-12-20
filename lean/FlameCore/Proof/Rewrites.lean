@@ -7,20 +7,18 @@ theorem Plan.filter_project (p : Projection s t) (above : ScalarExpr t ⟨.bool,
     (below : ScalarExpr s ⟨.bool,m⟩) (child : Plan c s)
     (agrees : ∀ r, above.keeps (p.eval r) = below.keeps r) :
     BagEquivalent (.filter above (.project p child)) (.project p (.filter below child)) := by
-  have commutes (rows : List (Row s)) :
+  have commutes (rows : Bag (Row s)) :
       (rows.map p.eval).filter above.keeps = (rows.filter below.keeps).map p.eval := by
-    induction rows with
-    | nil => rfl
-    | cons r rs ih => cases h : below.keeps r <;> simp [List.filter, agrees, h, ih]
+    rw [Bag.filter_map]
+    have hfn : above.keeps ∘ p.eval = below.keeps := funext agrees
+    rw [hfn]
   intro db output
   simp only [Allows]
   constructor
-  · rintro ⟨middle, ⟨input, h, hm⟩, ho⟩
-    refine ⟨input.filter below.keeps, ⟨input, h, List.Perm.refl _⟩, ?_⟩
-    exact ho.trans ((hm.filter _).trans (List.Perm.of_eq (commutes input)))
-  · rintro ⟨middle, ⟨input, h, hm⟩, ho⟩
-    refine ⟨input.map p.eval, ⟨input, h, List.Perm.refl _⟩, ?_⟩
-    exact ho.trans ((hm.map _).trans (List.Perm.of_eq (commutes input).symm))
+  · rintro ⟨middle, ⟨input, h, rfl⟩, rfl⟩
+    exact ⟨input.filter below.keeps, ⟨input, h, rfl⟩, commutes input⟩
+  · rintro ⟨middle, ⟨input, h, rfl⟩, rfl⟩
+    exact ⟨input.map p.eval, ⟨input, h, rfl⟩, (commutes input).symm⟩
 
 theorem Plan.pushFilter (p : Projection s t) (e : ScalarExpr t ⟨.bool,n⟩) (child : Plan c s) :
     BagEquivalent (.filter e (.project p child)) (.project p (.filter (e.subst p) child)) :=
@@ -42,20 +40,36 @@ theorem mergeSums_assoc (a b c : Option Int) :
     mergeSums (mergeSums a b) c = mergeSums a (mergeSums b c) := by
   cases a <;> cases b <;> cases c <;> simp [mergeSums, Int.add_assoc]
 
-theorem sumValues_append (xs ys : List Int32) :
-    sumValues (xs ++ ys) = mergeSums (sumValues xs) (sumValues ys) := by
-  induction xs with
-  | nil =>
+theorem mergeSums_comm (a b : Option Int) :
+    mergeSums a b = mergeSums b a := by
+  cases a <;> cases b <;> simp [mergeSums, Int.add_comm]
+
+theorem sumValues_add (xs ys : Bag Int32) :
+    sumValues (xs + ys) = mergeSums (sumValues xs) (sumValues ys) := by
+  induction xs using Bag.induction with
+  | empty =>
+    rw [Bag.empty_add]
     change sumValues ys = mergeSums none (sumValues ys)
     cases sumValues ys <;> rfl
   | cons x xs ih =>
-    change mergeSums _ (sumValues (xs ++ ys)) = mergeSums (mergeSums _ (sumValues xs)) _
-    rw [ih, mergeSums_assoc]
+    induction xs using Bag.inductionOn with
+    | h lxs =>
+      induction ys using Bag.inductionOn with
+      | h lys =>
+        change mergeSums (some x.toInt) (sumValues (Bag.ofList lxs + Bag.ofList lys)) =
+          mergeSums (mergeSums (some x.toInt) (sumValues (Bag.ofList lxs))) (sumValues (Bag.ofList lys))
+        rw [ih, mergeSums_assoc]
 
-theorem sumValues_partitions (parts : List (List Int32)) :
-    sumValues parts.flatten = (parts.map sumValues).foldr mergeSums none := by
-  induction parts with
-  | nil => rfl
-  | cons xs parts ih => simp [sumValues_append, ih]
+theorem sumValues_partitions (parts : Bag (Bag Int32)) :
+    sumValues (parts.flatMap id) =
+      (parts.map sumValues).foldr mergeSums
+        (fun a b acc => by rw [← mergeSums_assoc, mergeSums_comm a b, mergeSums_assoc]) none := by
+  induction parts using Bag.induction with
+  | empty => rfl
+  | cons xs parts ih =>
+    simp only [Bag.flatMap_cons, id, Bag.map_cons]
+    rw [sumValues_add, ih]
+    induction parts using Bag.inductionOn with
+    | h ps => rfl
 
 end FlameCore

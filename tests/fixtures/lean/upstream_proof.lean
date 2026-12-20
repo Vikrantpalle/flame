@@ -7,8 +7,7 @@ open FlameCore Catalog Catalog.Models.Analytics.Upstream
 theorem correct : Goals.Analytics.Upstream.Goal := by
   refine ⟨rfl, ?_⟩
   intro db _ rows
-  rintro ⟨input, hinput, houtput⟩
-  cases List.perm_singleton.mp hinput
+  rintro ⟨input, rfl, houtput⟩
   exact houtput
 
 end Proofs.Analytics.Upstream

@@ -12,8 +12,8 @@ structure NamedRow (s : RowSchema) (names : List String) where
   inner : Row s
   deriving DecidableEq
 
-/-- A list of `NamedRow`s carrying their schema and column names in the type. -/
-abbrev NamedTable (s : RowSchema) (names : List String) := List (NamedRow s names)
+/-- A bag of `NamedRow`s carrying their schema and column names in the type. -/
+abbrev NamedTable (s : RowSchema) (names : List String) := Bag (NamedRow s names)
 
 /-- Load a catalog table as a `NamedTable` tagged with its declared column names. -/
 def fromTable (db : DatabaseInstance c) (id : c.TableId) :
@@ -33,15 +33,19 @@ def NamedTable.as (rows : NamedTable s names) (alias : String) :
 /-- Filter a `NamedTable` while preserving the `NamedTable` type for dot notation (`.as`, `.toRows`). -/
 def NamedTable.filter (rows : NamedTable s names) (p : NamedRow s names → Bool) :
     NamedTable s names :=
-  List.filter p rows
+  Bag.filter p rows
 
-/-- Project each row of a list into a `NamedTable` (like a SQL `SELECT` / CTE),
+/-- Deduplicate a `NamedTable` while preserving the `NamedTable` type for dot notation. -/
+def NamedTable.eraseDups (rows : NamedTable s names) : NamedTable s names :=
+  Bag.eraseDups rows
+
+/-- Project each row of a bag into a `NamedTable` (like a SQL `SELECT` / CTE),
 preserving `NamedTable` so `.as` and `.toRows` work directly via dot notation. -/
-def project (rows : List α) (f : α → NamedRow s names) : NamedTable s names :=
+def project (rows : Bag α) (f : α → NamedRow s names) : NamedTable s names :=
   rows.map f
 
-/-- Strip column-name tags and return the underlying `List (Row s)`. -/
-def NamedTable.toRows (rows : NamedTable s names) : List (Row s) :=
+/-- Strip column-name tags and return the underlying `Bag (Row s)`. -/
+def NamedTable.toRows (rows : NamedTable s names) : Bag (Row s) :=
   rows.map NamedRow.inner
 
 /-- Concatenate two `NamedRow`s, appending both schemas and column names. -/
@@ -68,10 +72,10 @@ def NamedRow.nulls (s : RowSchema) (names : List String) : NamedRow s.asNullable
     (NamedRow.nulls s names).inner = Row.nulls s := rfl
 @[simp] theorem NamedTable.toRows_fromTable (db : DatabaseInstance c) (id : c.TableId) :
     (fromTable db id).toRows = db id := by
-  simp [fromTable, NamedTable.toRows, List.map_map, Function.comp_def]
+  simp [fromTable, NamedTable.toRows, Function.comp_def]
 @[simp] theorem NamedTable.toRows_as (rows : NamedTable s names) (alias : String) :
     (rows.as alias).toRows = rows.toRows := by
-  simp [NamedTable.as, NamedTable.toRows, List.map_map, Function.comp_def]
+  simp [NamedTable.as, NamedTable.toRows, Function.comp_def]
 
 /-- Positional `Row` literal syntax:
 - `row[]` → `Row.nil`

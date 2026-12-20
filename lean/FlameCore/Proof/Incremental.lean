@@ -4,26 +4,10 @@ namespace FlameCore
 
 namespace ChangeContract
 
-theorem watermarkMonotonic_implies_appendOnly {key : α → Option Int} {before after : List α}
+theorem watermarkMonotonic_implies_appendOnly {key : α → Option Int} {before after : Bag α}
     (h : watermarkMonotonic key before after) : appendOnly before after :=
-  let ⟨added, hperm, _⟩ := h
-  ⟨added, hperm⟩
-
-theorem appendOnly_perm_left {b₁ b₂ after : List α} (hp : b₁.Perm b₂)
-    (h : appendOnly b₁ after) : appendOnly b₂ after := by
-  obtain ⟨added, hperm⟩ := h
-  exact ⟨added, hperm.trans (hp.append_right added)⟩
-
-theorem appendOnly_perm_right {before a₁ a₂ : List α} (hp : a₁.Perm a₂)
-    (h : appendOnly before a₁) : appendOnly before a₂ := by
-  obtain ⟨added, hperm⟩ := h
-  exact ⟨added, hp.symm.trans hperm⟩
-
-theorem scopedBy_perm {key : α → Option β} {changed : β → Bool}
-    {b₁ b₂ a₁ a₂ : List α} (hb : b₁.Perm b₂) (ha : a₁.Perm a₂)
-    (h : scopedBy key changed b₁ a₁) :
-    scopedBy key changed b₂ a₂ :=
-  (hb.symm.filter _).trans (h.trans (ha.filter _))
+  let ⟨added, heq, _⟩ := h
+  ⟨added, heq⟩
 
 end ChangeContract
 
@@ -32,20 +16,20 @@ theorem IncrementalStrategy.append_produces_appendOnly
     (fullQuery : QueryResult c s)
     (validBefore : DatabaseInstance c → Prop)
     (validChange : DatabaseInstance c → DatabaseInstance c → Prop)
-    (incrementalQuery : List (Row s) → QueryResult c s)
+    (incrementalQuery : Bag (Row s) → QueryResult c s)
     (validAfter : DatabaseInstance c → Prop := validBefore) :
     (IncrementalStrategy.append (α := Row s)).ProducesChange
       fullQuery validBefore validChange incrementalQuery ChangeContract.appendOnly validAfter := by
   intro _ _ _ _ _ previous _ incrementalRows _ result happly
   simp [IncrementalStrategy.apply] at happly
-  exact ⟨incrementalRows, happly ▸ List.Perm.refl _⟩
+  exact ⟨incrementalRows, happly.symm⟩
 
 /-- Every incremental strategy trivially satisfies `ChangeContract.arbitrary`. -/
 theorem IncrementalStrategy.produces_arbitrary
     (fullQuery : QueryResult c s)
     (validBefore : DatabaseInstance c → Prop)
     (validChange : DatabaseInstance c → DatabaseInstance c → Prop)
-    (incrementalQuery : List (Row s) → QueryResult c s)
+    (incrementalQuery : Bag (Row s) → QueryResult c s)
     (strategy : IncrementalStrategy (Row s))
     (validAfter : DatabaseInstance c → Prop := validBefore) :
     strategy.ProducesChange
@@ -56,7 +40,7 @@ theorem IncrementalStrategy.produces_arbitrary
 /-- A `deleteInsert` batch that only touches rows in `changed` keys/partitions preserves all others. -/
 theorem IncrementalStrategy.deleteInsert_apply_scopedBy
     {key : α → Option β} {changed : β → Bool} {same : α → α → Bool}
-    {previous batch result : List α}
+    {previous batch result : Bag α}
     (happly : (IncrementalStrategy.deleteInsert same).apply previous batch = some result)
     (hbatch : ∀ r ∈ batch, ∃ k, key r = some k ∧ changed k = true)
     (hmatch : ∀ p ∈ previous, ∀ b ∈ batch, same p b = true →
@@ -65,30 +49,28 @@ theorem IncrementalStrategy.deleteInsert_apply_scopedBy
   simp only [IncrementalStrategy.apply, Option.some.injEq] at happly
   subst happly
   dsimp only [ChangeContract.scopedBy]
-  rw [List.filter_append]
-  have hbatchEmpty : batch.filter (fun r => (key r).elim true (fun k => !changed k)) = [] := by
-    rw [List.filter_eq_nil_iff]
+  rw [Bag.filter_add]
+  have hbatchEmpty : batch.filter (fun r => (key r).elim true (fun k => !changed k)) = ∅ := by
+    rw [Bag.filter_eq_empty_iff]
     intro r hr
     obtain ⟨k, hk, hc⟩ := hbatch r hr
     simp [hk, hc]
-  rw [hbatchEmpty, List.append_nil]
-  suffices h :
-      previous.filter (fun r => (key r).elim true (fun k => !changed k)) =
-      (previous.filter (fun r => !(batch.any (same r)))).filter
-        (fun r => (key r).elim true (fun k => !changed k)) by
-    exact h ▸ List.Perm.refl _
-  induction previous with
-  | nil => rfl
+  rw [hbatchEmpty, Bag.add_empty]
+  induction previous using Bag.induction with
+  | empty => rfl
   | cons p ps ih =>
-    have ih' := ih (fun q hq b hb hs => hmatch q (List.mem_cons_of_mem p hq) b hb hs)
+    have ih' := ih (fun q hq b hb hs => hmatch q (Bag.mem_cons .. |>.mpr (Or.inr hq)) b hb hs)
     cases hk : key p with
     | none =>
       have hnone : batch.any (same p) = false := by
-        rw [List.any_eq_false]
-        intro b hb hsame
-        obtain ⟨k, hkp, _⟩ := hmatch p (List.mem_cons_self ..) b hb hsame
-        rw [hk] at hkp
-        contradiction
+        rw [Bag.any_eq_false]
+        intro b hb
+        cases hsame : same p b with
+        | false => rfl
+        | true =>
+          obtain ⟨k, hkp, _⟩ := hmatch p (Bag.mem_cons .. |>.mpr (Or.inl rfl)) b hb hsame
+          rw [hk] at hkp
+          contradiction
       simp [hk, hnone, ih']
     | some k =>
       cases hc : changed k with
@@ -96,20 +78,23 @@ theorem IncrementalStrategy.deleteInsert_apply_scopedBy
         cases ha : batch.any (same p) <;> simp [hk, hc, ha, ih']
       | false =>
         have hnone : batch.any (same p) = false := by
-          rw [List.any_eq_false]
-          intro b hb hsame
-          obtain ⟨k', hkp, hc'⟩ := hmatch p (List.mem_cons_self ..) b hb hsame
-          rw [hk] at hkp
-          injection hkp with heq
-          subst heq
-          rw [hc] at hc'
-          contradiction
+          rw [Bag.any_eq_false]
+          intro b hb
+          cases hsame : same p b with
+          | false => rfl
+          | true =>
+            obtain ⟨k', hkp, hc'⟩ := hmatch p (Bag.mem_cons .. |>.mpr (Or.inl rfl)) b hb hsame
+            rw [hk] at hkp
+            injection hkp with heq
+            subst heq
+            rw [hc] at hc'
+            contradiction
         simp [hk, hc, hnone, ih']
 
 /-- A `merge` batch that only touches rows in `changed` keys/partitions preserves all others. -/
 theorem IncrementalStrategy.merge_apply_scopedBy
     {key : α → Option β} {changed : β → Bool} {same : α → α → Bool}
-    {previous batch result : List α}
+    {previous batch result : Bag α}
     (happly : (IncrementalStrategy.merge same).apply previous batch = some result)
     (hbatch : ∀ r ∈ batch, ∃ k, key r = some k ∧ changed k = true)
     (hmatch : ∀ p ∈ previous, ∀ b ∈ batch, same p b = true →
@@ -120,72 +105,72 @@ theorem IncrementalStrategy.merge_apply_scopedBy
   injection hres with hres
   subst hres
   dsimp only [ChangeContract.scopedBy]
-  rw [List.filter_append]
+  rw [Bag.filter_add]
   have hnewEmpty :
       (batch.filter fun newRow => !(previous.any fun row => same row newRow)).filter
-        (fun r => (key r).elim true (fun k => !changed k)) = [] := by
-    rw [List.filter_eq_nil_iff]
+        (fun r => (key r).elim true (fun k => !changed k)) = ∅ := by
+    rw [Bag.filter_eq_empty_iff]
     intro r hr
-    obtain ⟨k, hk, hc⟩ := hbatch r (List.mem_filter.mp hr).1
+    obtain ⟨k, hk, hc⟩ := hbatch r (Bag.mem_filter .. |>.mp hr).1
     simp [hk, hc]
-  rw [hnewEmpty, List.append_nil]
-  suffices h :
-      previous.filter (fun r => (key r).elim true (fun k => !changed k)) =
-      updated.filter (fun r => (key r).elim true (fun k => !changed k)) by
-    exact h ▸ List.Perm.refl _
+  rw [hnewEmpty, Bag.add_empty]
   clear hnewEmpty
-  induction previous generalizing updated with
-  | nil =>
-    simp only [List.mapM_nil, pure, Option.some.injEq] at hmap
+  induction previous using Bag.induction generalizing updated with
+  | empty =>
+    simp only [Bag.mapOption_empty, Option.some.injEq] at hmap
     subst hmap
     rfl
   | cons p ps ih =>
-    simp only [List.mapM_cons, bind, Option.bind_eq_some, pure] at hmap
+    simp only [Bag.mapOption_cons, bind, Option.bind_eq_some, pure] at hmap
     obtain ⟨u, hstep, us, hrest, hcons⟩ := hmap
     injection hcons with hcons
     subst hcons
-    have ih' := ih (fun q hq b hb hs => hmatch q (List.mem_cons_of_mem p hq) b hb hs) us hrest
-    cases hfilt : batch.filter (same p) with
-    | nil =>
-      rw [hfilt] at hstep
+    have ih' := ih (fun q hq b hb hs => hmatch q (Bag.mem_cons .. |>.mpr (Or.inr hq)) b hb hs) us hrest
+    cases hcard : (batch.filter (same p)).card with
+    | empty =>
+      rw [hcard] at hstep
       injection hstep with hstep
       subst hstep
-      simp only [List.filter_cons, ih']
-    | cons r rs =>
-      rw [hfilt] at hstep
-      cases rs with
-      | nil =>
-        injection hstep with hstep
-        subst hstep
-        have hmem : r ∈ batch.filter (same p) := by rw [hfilt]; exact List.mem_cons_self ..
-        obtain ⟨hrb, hsame⟩ := List.mem_filter.mp hmem
-        obtain ⟨kr, hkr, hcr⟩ := hbatch r hrb
-        obtain ⟨kp, hkp, hcp⟩ := hmatch p (List.mem_cons_self ..) r hrb hsame
-        simp [hkr, hcr, hkp, hcp, ih']
-      | cons _ _ =>
-        contradiction
+      simp only [Bag.filter_cons, ih']
+    | single r =>
+      rw [hcard] at hstep
+      injection hstep with hstep
+      subst hstep
+      have hmem : r ∈ batch.filter (same p) := by
+        obtain ⟨xs, hxs⟩ := Bag.exists_rep (batch.filter (same p))
+        rw [hxs, Bag.card_ofList] at hcard
+        cases xs with
+        | nil => cases hcard
+        | cons x xs =>
+          cases xs with
+          | nil =>
+            injection hcard with hrx
+            subst hrx
+            rw [hxs]
+            exact List.mem_cons_self ..
+          | cons _ _ => cases hcard
+      obtain ⟨hrb, hsame⟩ := (Bag.mem_filter ..).mp hmem
+      obtain ⟨kr, hkr, hcr⟩ := hbatch r hrb
+      obtain ⟨kp, hkp, hcp⟩ := hmatch p (Bag.mem_cons .. |>.mpr (Or.inl rfl)) r hrb hsame
+      simp [hkr, hcr, hkp, hcp, ih']
+    | multiple =>
+      rw [hcard] at hstep
+      contradiction
 
 /-- Helper for proving `QueryResult.Preserves` with the `append` strategy. -/
 theorem QueryResult.Preserves.of_append
     {fullQuery : QueryResult c s}
     {validBefore : DatabaseInstance c → Prop}
     {validChange : DatabaseInstance c → DatabaseInstance c → Prop}
-    {incrementalQuery : List (Row s) → QueryResult c s}
+    {incrementalQuery : Bag (Row s) → QueryResult c s}
     {validAfter : DatabaseInstance c → Prop}
     (step : ∀ before after, validBefore before → validAfter after →
       validChange before after →
-      ∀ prevOut, fullQuery.Allows before prevOut →
-      ∀ batch, (incrementalQuery prevOut).Allows after batch →
-      ∃ afterOut, fullQuery.Allows after afterOut ∧ (prevOut ++ batch).Perm afterOut)
-    (permInv : ∀ before after, validBefore before → validAfter after →
-      validChange before after →
-      ∀ prev₁ prev₂, prev₁.Perm prev₂ →
-      ∀ batch, (incrementalQuery prev₁).Allows after batch →
-        (incrementalQuery prev₂).Allows after batch) :
+      ∀ previous, fullQuery.asRelation before previous →
+      ∀ batch, (incrementalQuery previous).asRelation after batch →
+      fullQuery.asRelation after (previous + batch)) :
     fullQuery.Preserves validBefore validChange incrementalQuery .append validAfter := by
-  intro before after hb ha hc previous ⟨prevOut, hprev, hperm⟩ batch hbatch
-  have hbatch' := permInv before after hb ha hc previous prevOut hperm batch hbatch
-  obtain ⟨afterOut, hafter, hcomb⟩ := step before after hb ha hc prevOut hprev batch hbatch'
-  exact ⟨previous ++ batch, rfl, afterOut, hafter, (hperm.append_right batch).trans hcomb⟩
+  intro before after hb ha hc previous hprev batch hbatch
+  exact ⟨previous + batch, rfl, step before after hb ha hc previous hprev batch hbatch⟩
 
 end FlameCore

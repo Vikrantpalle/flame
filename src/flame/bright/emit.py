@@ -103,10 +103,10 @@ def query_definitions(
         binders.append(f" (params : {params_type})")
         arguments.append(" params")
     for name, schema in model_inputs.values():
-        binders.append(f" ({name} : List (Row {schema}))")
+        binders.append(f" ({name} : Bag (Row {schema}))")
         arguments.append(f" {name}")
     if previous_schema is not None:
-        binders.append(f" (previous : List (Row {previous_schema}))")
+        binders.append(f" (previous : Bag (Row {previous_schema}))")
         arguments.append(" previous")
 
     binder_text = "".join(binders)

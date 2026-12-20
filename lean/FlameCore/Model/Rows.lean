@@ -50,6 +50,133 @@ def PgNumeric.add : PgNumeric → PgNumeric → PgNumeric
   | .negInf, _ | _, .negInf => .negInf
   | _, _ => .posInf
 
+private theorem PgNumeric.ofScaled_mul_ten (c : Int) (s : Nat) :
+    PgNumeric.ofScaled (c * 10) (s + 1) = PgNumeric.ofScaled c s := by
+  have hmod : (c * 10) % 10 = 0 := Int.mul_emod_left c 10
+  have hdiv : (c * 10) / 10 = c := Int.mul_ediv_cancel c (by decide)
+  simp [PgNumeric.ofScaled, hmod, hdiv]
+
+theorem PgNumeric.ofScaled_mul_pow_ten (c : Int) (s d : Nat) :
+    PgNumeric.ofScaled (c * (10 : Int) ^ d) (s + d) = PgNumeric.ofScaled c s := by
+  induction d with
+  | zero => simp
+  | succ d ih =>
+    rw [Int.pow_succ, ← Int.mul_assoc, ← Nat.add_assoc, ofScaled_mul_ten, ih]
+
+private theorem PgNumeric.ofScaled_canonical (a : Int) (s : Nat) (h : s = 0 ∨ a % 10 ≠ 0) :
+    PgNumeric.ofScaled a s = .finite a s h := by
+  cases s with
+  | zero => rfl
+  | succ s =>
+    have hne : a % 10 ≠ 0 := h.resolve_left (Nat.succ_ne_zero s)
+    simp [PgNumeric.ofScaled, hne]
+
+private theorem PgNumeric.ofScaled_spec (c : Int) (s : Nat) :
+    ∃ a s' h, PgNumeric.ofScaled c s = .finite a s' h ∧ s' ≤ s ∧
+      c = a * (10 : Int) ^ (s - s') := by
+  induction s generalizing c with
+  | zero =>
+    exact ⟨c, 0, Or.inl rfl, rfl, Nat.le_refl 0, by simp⟩
+  | succ s ih =>
+    by_cases hmod : c % 10 = 0
+    · obtain ⟨a, s', hcan, heq, hle, hval⟩ := ih (c / 10)
+      refine ⟨a, s', hcan, ?_, Nat.le_succ_of_le hle, ?_⟩
+      · simp [PgNumeric.ofScaled, hmod, heq]
+      · have hdiv : c / 10 * 10 = c := by omega
+        have hsub : s + 1 - s' = (s - s') + 1 := by omega
+        rw [hsub, Int.pow_succ, ← Int.mul_assoc, ← hval, hdiv]
+    · refine ⟨c, s + 1, Or.inr hmod, ?_, Nat.le_refl _, by simp⟩
+      simp [PgNumeric.ofScaled, hmod]
+
+theorem PgNumeric.add_comm (a b : PgNumeric) : a.add b = b.add a := by
+  cases a <;> cases b <;> try rfl
+  simp only [PgNumeric.add, Nat.max_comm, Int.add_comm]
+
+theorem PgNumeric.add_zero (a : PgNumeric) : a.add PgNumeric.zero = a := by
+  cases a with
+  | negInf | posInf | nan => rfl
+  | finite c s h =>
+    have hmax : max s 0 = s := by omega
+    simp only [PgNumeric.zero, PgNumeric.ofScaled, PgNumeric.add, hmax,
+      Nat.sub_self, Int.pow_zero, Int.mul_one, Int.zero_mul, Int.add_zero]
+    exact ofScaled_canonical c s h
+
+theorem PgNumeric.zero_add (a : PgNumeric) : PgNumeric.zero.add a = a := by
+  rw [PgNumeric.add_comm, PgNumeric.add_zero]
+
+private theorem PgNumeric.pow_ten_add (m n : Nat) :
+    (10 : Int) ^ (m + n) = (10 : Int) ^ m * (10 : Int) ^ n := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    rw [← Nat.add_assoc, Int.pow_succ, ih, Int.pow_succ, Int.mul_assoc]
+
+theorem PgNumeric.add_assoc (a b c : PgNumeric) :
+    (a.add b).add c = a.add (b.add c) := by
+  cases a <;> cases b <;> cases c <;> try rfl
+  case negInf.finite.finite | posInf.finite.finite =>
+    simp only [PgNumeric.add]
+    obtain ⟨_, _, _, heq, _, _⟩ := ofScaled_spec _ _
+    rw [heq]
+  case nan.finite.finite =>
+    simp [PgNumeric.add]
+  case finite.finite.negInf | finite.finite.posInf | finite.finite.nan =>
+    simp only [PgNumeric.add]
+    obtain ⟨_, _, _, heq, _, _⟩ := ofScaled_spec _ _
+    rw [heq]
+  case finite.finite.finite a s ha b t hb c u hc =>
+    simp only [PgNumeric.add]
+    let k1 := max s t
+    let k2 := max t u
+    obtain ⟨ab, s1, h1, hab, hs1, hval1⟩ :=
+      ofScaled_spec (a * (10 : Int) ^ (k1 - s) + b * (10 : Int) ^ (k1 - t)) k1
+    obtain ⟨bc, s2, h2, hbc, hs2, hval2⟩ :=
+      ofScaled_spec (b * (10 : Int) ^ (k2 - t) + c * (10 : Int) ^ (k2 - u)) k2
+    rw [hab, hbc]
+    simp only [PgNumeric.add]
+    let M := max (max s t) u
+    have hM1 : max s1 u ≤ M := by omega
+    have hM2 : max s s2 ≤ M := by omega
+    have hlhs :
+        PgNumeric.ofScaled
+          (ab * (10 : Int) ^ (max s1 u - s1) + c * (10 : Int) ^ (max s1 u - u)) (max s1 u) =
+        PgNumeric.ofScaled
+          (a * (10 : Int) ^ (M - s) + b * (10 : Int) ^ (M - t) + c * (10 : Int) ^ (M - u)) M := by
+      have hd := ofScaled_mul_pow_ten
+        (ab * (10 : Int) ^ (max s1 u - s1) + c * (10 : Int) ^ (max s1 u - u))
+        (max s1 u) (M - max s1 u)
+      rw [Nat.add_sub_of_le hM1] at hd
+      rw [← hd]
+      congr 1
+      rw [Int.add_mul, Int.mul_assoc, Int.mul_assoc, ← pow_ten_add, ← pow_ten_add]
+      have e1 : max s1 u - s1 + (M - max s1 u) = (k1 - s1) + (M - k1) := by omega
+      have e2 : max s1 u - u + (M - max s1 u) = M - u := by omega
+      rw [e1, e2, pow_ten_add, ← Int.mul_assoc, ← hval1, Int.add_mul,
+          Int.mul_assoc, Int.mul_assoc, ← pow_ten_add, ← pow_ten_add]
+      have es : k1 - s + (M - k1) = M - s := by omega
+      have et : k1 - t + (M - k1) = M - t := by omega
+      rw [es, et]
+    have hrhs :
+        PgNumeric.ofScaled
+          (a * (10 : Int) ^ (max s s2 - s) + bc * (10 : Int) ^ (max s s2 - s2)) (max s s2) =
+        PgNumeric.ofScaled
+          (a * (10 : Int) ^ (M - s) + b * (10 : Int) ^ (M - t) + c * (10 : Int) ^ (M - u)) M := by
+      have hd := ofScaled_mul_pow_ten
+        (a * (10 : Int) ^ (max s s2 - s) + bc * (10 : Int) ^ (max s s2 - s2))
+        (max s s2) (M - max s s2)
+      rw [Nat.add_sub_of_le hM2] at hd
+      rw [← hd]
+      congr 1
+      rw [Int.add_mul, Int.mul_assoc, Int.mul_assoc, ← pow_ten_add, ← pow_ten_add]
+      have e1 : max s s2 - s + (M - max s s2) = M - s := by omega
+      have e2 : max s s2 - s2 + (M - max s s2) = (k2 - s2) + (M - k2) := by omega
+      rw [e1, e2, pow_ten_add, ← Int.mul_assoc, ← hval2, Int.add_mul,
+          Int.mul_assoc, Int.mul_assoc, ← pow_ten_add, ← pow_ten_add]
+      have et : k2 - t + (M - k2) = M - t := by omega
+      have eu : k2 - u + (M - k2) = M - u := by omega
+      rw [et, eu, Int.add_assoc]
+    rw [hlhs, hrhs]
+
 def PgNumeric.mul : PgNumeric → PgNumeric → PgNumeric
   | .finite a s _, .finite b t _ => ofScaled (a*b) (s+t)
   | .nan, _ | _, .nan => .nan

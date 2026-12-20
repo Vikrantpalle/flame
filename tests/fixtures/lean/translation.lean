@@ -21,7 +21,7 @@ private def tiedRows : List (Row [⟨.int4, false⟩, ⟨.int4, true⟩, ⟨.boo
 
 -- Two different visible IDs tie on query7's hidden customer_id sort key.
 private def tiedFixture : DatabaseInstance catalog
-  | .flame_fixture_orders => tiedRows
+  | .flame_fixture_orders => Bag.ofList tiedRows
 
 private def visibleId (i : Int32) : Row [⟨.int4,false⟩] := .cons i .nil
 
@@ -29,8 +29,8 @@ example : (QueryResult.slice 0 (some 1) query7).Allows tiedFixture [visibleId 10
           (QueryResult.slice 0 (some 1) query7).Allows tiedFixture [visibleId 11] := by
   constructor
   · refine ⟨[visibleId 10, visibleId 11], ?_, rfl⟩
-    exact ⟨tiedRows, ⟨tiedRows, .refl _, .refl _⟩, by decide, rfl⟩
+    exact ⟨tiedRows, ⟨Bag.ofList tiedRows, rfl, rfl⟩, by decide, rfl⟩
   · refine ⟨[visibleId 11, visibleId 10], ?_, rfl⟩
-    exact ⟨tiedRows.reverse, ⟨tiedRows, .refl _, List.reverse_perm _⟩, by decide, rfl⟩
+    exact ⟨tiedRows.reverse, ⟨Bag.ofList tiedRows, rfl, Bag.sound (List.reverse_perm _)⟩, by decide, rfl⟩
 
 end GeneratedSQL
