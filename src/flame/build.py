@@ -191,12 +191,13 @@ def build_package(
 
     resources: dict[str, PackageResource] = {}
     files: dict[str, str] = {}
+    source_entries = {entry.key: entry for entry in workspace.catalog.sources}
     referenced_sources: dict[str, CatalogEntry] = {}
 
-    for model in sorted(workspace.models):
+    for model in sorted(bound.models):
         if model not in included:
             continue
-        declaration = workspace.models[model]
+        declaration = bound.models[model]
         entry = verification.models[str(model)]
         schema = quote(model.schema, safe="")
         name = quote(model.name, safe="")
@@ -205,7 +206,7 @@ def build_package(
         model_inputs = [str(dep) for dep in sorted(bound.base_reads[model])]
         base_sources = collect_source_inputs(bound.bound_queries[model])
         for src in base_sources:
-            referenced_sources[f"{src.schema}.{src.name}"] = src
+            referenced_sources[f"{src.schema}.{src.name}"] = source_entries[src.key]
         source_input_names = sorted({f"{src.schema}.{src.name}" for src in base_sources})
 
         provenance = PackageProvenance(
@@ -250,7 +251,7 @@ def build_package(
             inc_tree, _ = bound.bound_incrementals[model]
             inc_sources = collect_source_inputs(inc_tree)
             for src in inc_sources:
-                referenced_sources[f"{src.schema}.{src.name}"] = src
+                referenced_sources[f"{src.schema}.{src.name}"] = source_entries[src.key]
             inc_source_names = sorted({f"{src.schema}.{src.name}" for src in inc_sources})
 
             inc_file = _pack(
@@ -319,12 +320,14 @@ def package_status(
         model = parse_model_id(name, target_path)
         reasons: list[str] = []
 
-        if model not in workspace.models:
+        if model not in workspace.queries:
             reasons.append("removed from workspace")
         else:
             if sources_changed:
                 reasons.append("sources changed")
-            if model_schema_fingerprint(workspace.models[model]) != prov.schema_fingerprint:
+            if model in workspace.models and (
+                model_schema_fingerprint(workspace.models[model]) != prov.schema_fingerprint
+            ):
                 reasons.append("schema changed")
             if workspace.queries[model].checksum != prov.query_hash:
                 reasons.append("query changed")
@@ -334,7 +337,7 @@ def package_status(
                 reasons.append("incremental query changed")
             spec = workspace.specs.get(model)
             current_spec = (
-                spec_fingerprint(workspace.config.root, spec) if spec is not None else None
+                spec_fingerprint(workspace, model) if spec is not None else None
             )
             if current_spec != prov.spec_hash:
                 reasons.append("spec changed")

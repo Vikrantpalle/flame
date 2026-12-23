@@ -54,7 +54,7 @@ class Column:
     type: ColumnType
 
 
-CatalogRole = Literal["source", "query"] | Materialization
+CatalogRole = Literal["source", "model", "query"] | Materialization
 
 
 @dataclass(frozen=True)
@@ -173,10 +173,6 @@ class SourceInput(InputModel):
 
 class ModelInput(RelationInput):
     schema_name: Identifier = Field(default="public", alias="schema")
-    materialized: Annotated[
-        Materialization, BeforeValidator(lambda value: Materialization(value))
-    ] = Materialization.TABLE
-    produces_change: Omittable[ChangeInput] = None
 
 
 class QueryInput(RelationInput):
@@ -322,9 +318,8 @@ def _parse_entries(contents: str) -> tuple[CatalogEntry, ...]:
         entries.append(CatalogEntry(
             *key,
             columns,
-            role=entry.materialized,
+            role="model",
             logical_name=key,
-            change_contract=_change_contract(entry.produces_change, "produces_change", columns),
         ))
 
     for entry in fragment.queries:
@@ -355,7 +350,7 @@ def _key(value: list[str], columns: tuple[Column, ...]) -> tuple[str, ...]:
     return names
 
 
-def _change_contract(
+def parse_change_contract(
     value: ChangeInput | None, field: str, columns: tuple[Column, ...]
 ) -> ChangeContract | None:
     if value is None:
@@ -405,5 +400,5 @@ def _source_entries(sources: list[SourceInput]) -> Iterator[CatalogEntry]:
                 logical_name=(source_name, name),
                 primary_key=_key(entry.primary_key, columns) if entry.primary_key is not None else (),
                 unique=tuple(_key(k, columns) for k in entry.unique),
-                change_contract=_change_contract(entry.change, "change", columns),
+                change_contract=parse_change_contract(entry.change, "change", columns),
             )

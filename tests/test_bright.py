@@ -12,6 +12,7 @@ from flame.bright import (
     lower_query,
     parse_sql_text,
     plan,
+    relations_from_catalog,
 )
 from flame.catalog import CatalogError, parse_catalog
 
@@ -21,9 +22,8 @@ class BindingTests(unittest.TestCase):
         self.catalog = parse_catalog(yaml.safe_dump(CATALOG))
 
     def bind(self, sql, catalog=None):
-        return bind_query(
-            parse_sql_text(sql, Path("query.sql")), catalog or self.catalog
-        )
+        tables = relations_from_catalog(catalog or self.catalog)
+        return bind_query(parse_sql_text(sql, Path("query.sql")), tables)
 
     def test_pinned_postgresql_grammar(self):
         self.assertEqual(get_postgresql_version()[:1], (18,))

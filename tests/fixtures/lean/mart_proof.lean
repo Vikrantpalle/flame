@@ -32,7 +32,9 @@ theorem correct : Goals.Analytics.Mart.Goal := by
     (scan (.scan (c := catalog) TableId.raw_events) db _ extracted (fun _ => Iff.rfl)).mp hextracted
   have hi : intermediate = extracted :=
     (scan (.rows extracted) db _ intermediate (fun _ => Iff.rfl)).mp hintermediate
-  change (Queries.Analytics.Mart.query intermediate).Allows db rows → Bag.ofList rows = db .raw_events
   intro h
-  exact ((scan (.rows intermediate) db intermediate (Bag.ofList rows) (fun _ => Iff.rfl)).mp h).trans (hi.trans hx)
+  have hr : Bag.ofList rows = db .raw_events :=
+    ((scan (.rows intermediate) db intermediate (Bag.ofList rows) (fun _ => Iff.rfl)).mp h).trans
+      (hi.trans hx)
+  exact (scan (.scan (c := catalog) TableId.raw_events) db _ (Bag.ofList rows) (fun _ => Iff.rfl)).mpr hr
 end Proofs.Analytics.Mart

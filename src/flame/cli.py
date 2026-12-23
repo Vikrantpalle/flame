@@ -8,7 +8,13 @@ from pathlib import Path
 
 import click
 
-from .bright import TranslationError, bind_query, lower_query, parse_sql_text
+from .bright import (
+    TranslationError,
+    bind_query,
+    lower_query,
+    parse_sql_text,
+    relations_from_catalog,
+)
 from .bright.emit import emit_queries
 from .build import build_package, package_status
 from .catalog import CatalogError, load_project_catalog
@@ -16,7 +22,7 @@ from .catalog_emit import emit_catalog_lean
 from .config import PROJECT_FILE, ProjectConfig, ProjectError
 from .package import PackageError
 from .runtime.cli import run_group
-from .translate import discover_workspace, parse_model_header, select_models
+from .translate import discover_workspace, parse_sql_header, select_models
 from .verify import verify_project
 
 
@@ -207,13 +213,15 @@ def bright(
     config = ProjectConfig.find(project_dir)
     _, merged = load_project_catalog(config)
     entries = {(entry.schema, entry.name): entry for entry in merged.entries}
+    tables = relations_from_catalog(merged)
     trees = []
     for path in sql:
         contents = path.read_text(encoding="utf-8")
-        model_id = parse_model_header(contents, path, required=False)
+        parsed_header = parse_sql_header(contents, path, required=False)
+        model_id = parsed_header[0] if parsed_header is not None else None
         declaration = entries.get(model_id.key) if model_id is not None else None
         parameters = declaration.parameters if declaration else ()
-        tree = bind_query(parse_sql_text(contents, path), merged, parameters=parameters)
+        tree = bind_query(parse_sql_text(contents, path), tables, parameters=parameters)
         trees.append(lower_query(tree))
     source = emit_queries(
         trees,

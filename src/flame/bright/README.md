@@ -1,6 +1,6 @@
 # Bright
 
-Bright turns PostgreSQL `SELECT` queries into Lean code for the
+Bright turns SQL queries into Lean code for the
 [FlameCore](../../../lean/README.md) framework. The generated Lean can then be
 checked against a specification written independently of the SQL.
 
@@ -8,7 +8,7 @@ checked against a specification written independently of the SQL.
 
 ```mermaid
 flowchart LR
-    SQL["PostgreSQL SELECT"] --> Parse["Parse"]
+    SQL["SQL"] --> Parse["Parse"]
     Parse --> Bind["Bind"]
     Bind --> Lower["Lower"]
     Lower --> Emit["Emit Lean"]
@@ -34,7 +34,7 @@ Renders the plan as Lean source code.
 
 ## Layout
 
-- `parse.py` — SQL parsing and tracking of referenced tables.
+- `parse.py` — SQL parsing into the raw `pglast` AST.
 - `block.py` — the fixed-shape query tree produced by binding.
 - `resolve.py`, `bind.py`, `bind_*.py`, `collect.py` — name and type lookup for each part of a query.
 - `expressions.py` — typed expressions, aggregates, and sort keys.

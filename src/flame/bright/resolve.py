@@ -1,31 +1,28 @@
-"""Binder-local state, CTE environment, and FROM column resolution."""
+"""Binder-local state, lexical CTE frames, and FROM column resolution."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from itertools import count
 from pathlib import Path
 
 from pglast import ast
 
-from flame.catalog import Catalog, CatalogEntry, Column
+from flame.catalog import Column
 
 from . import block
 from .collect import InlineCol
 from .errors import binding_error
-from .parse import SqlBindings
 
 
 @dataclass
 class BindingContext:
     path: Path
-    catalog: Catalog
+    tables: Mapping[tuple[str, str], block.Relation]
     parameters: tuple[Column, ...]
-    previous: CatalogEntry | None
-    sql_bindings: SqlBindings | None = None
+    previous: block.Relation | None
     ids: count = field(default_factory=count)
-    range_vars: dict[int, ast.RangeVar] = field(default_factory=dict)
 
     def next_id(self) -> int:
         return next(self.ids)
@@ -87,8 +84,6 @@ def matching_sources(
     scope: ColumnScope,
     qualifier: tuple[str, ...],
     node: ast.Node,
-    *,
-    record: bool = True,
 ) -> list[ColumnSource]:
     matches = [
         source
@@ -104,17 +99,10 @@ def matching_sources(
         raise binding_error(
             scope.path, node, f"{problem} relation qualifier {'.'.join(qualifier)!r}"
         )
-    context = scope.context
-    if qualifier and record and context.sql_bindings is not None:
-        range_var = context.range_vars.get(matches[0].source_id)
-        if range_var is not None:
-            context.sql_bindings.qualifiers.append((node, range_var))
     return matches
 
 
-def resolve_column(
-    node: ast.ColumnRef, scope: ColumnScope, *, record: bool = True
-) -> InlineCol:
+def resolve_column(node: ast.ColumnRef, scope: ColumnScope) -> InlineCol:
     if not 1 <= len(node.fields) <= 3 or any(
         not isinstance(part, ast.String) for part in node.fields
     ):
@@ -122,7 +110,7 @@ def resolve_column(
     names = tuple(part.sval for part in node.fields)
     matches = [
         source.col(index)
-        for source in matching_sources(scope, names[:-1], node, record=record)
+        for source in matching_sources(scope, names[:-1], node)
         for index, column in enumerate(source.columns)
         if column.name == names[-1]
     ]

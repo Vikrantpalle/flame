@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from itertools import product
 from pathlib import Path
 
 from pglast import ast, enums
 
-from flame.catalog import Catalog, CatalogEntry, Column, ColumnType, SqlType
+from flame.catalog import Column, ColumnType, SqlType
 
 from . import block
 from .bind_clauses import grouping_sets, set_sort_key, sort_key
@@ -36,20 +37,19 @@ from .collect import (
 )
 from .errors import TranslationError, binding_error, reject
 from .expressions import Aggregate, SortKey
-from .parse import ParsedQuery, SqlBindings, syntax_children
+from .parse import ParsedQuery, syntax_children
 from .resolve import BindingContext, ColumnScope, CteEnv, matching_sources
 
 
 def bind_query(
     parsed: ParsedQuery,
-    catalog: Catalog,
+    tables: Mapping[tuple[str, str], block.Relation],
     *,
     parameters: tuple[Column, ...] = (),
-    previous: CatalogEntry | None = None,
-    sql_bindings: SqlBindings | None = None,
+    previous: block.Relation | None = None,
 ) -> block.Query:
     """Bind a SELECT statement into a fixed-shape block.Query."""
-    context = BindingContext(parsed.path, catalog, parameters, previous, sql_bindings)
+    context = BindingContext(parsed.path, tables, parameters, previous)
     try:
         reject_wall_clock(parsed.statement)
         return replace(

@@ -6,12 +6,14 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Self, TypeVar
+from typing import Annotated, Any, Literal, Self, TypeVar
 
 import yaml
-from pydantic import Field, ValidationError, model_validator
+from pydantic import BeforeValidator, Field, ValidationError, model_validator
 
 from flame.bright import (
+    ParsedQuery,
+    Relation,
     TranslationError,
     bind_query,
     emit_lean as bright_emit_lean,
@@ -19,16 +21,20 @@ from flame.bright import (
     parse_sql_text,
     relation_inputs,
 )
-from flame.bright.parse import SqlBindings
+from flame.bright.parse import syntax_children
+from flame.utils.lean import lean_schema
 from flame.utils.validation import InputModel, validation_message
+from pglast import ast
 
 from .catalog import (
     Catalog,
     CatalogEntry,
     CatalogError,
+    ChangeInput,
     Column,
     Materialization,
     load_project_catalog,
+    parse_change_contract,
 )
 from .catalog_emit import (
     emit_catalog_lean,
@@ -38,19 +44,21 @@ from .catalog_emit import (
 )
 from .config import (
     ModelId,
+    ModelName,
     ProjectConfig,
     ProjectError,
     discover_files,
     ensure_ignored_directory,
-    file_hash,
     module_for_path,
     namespace_for_model,
     parse_model_id,
     relative_posix,
     sha256_bytes,
 )
+from .utils.validation import Omittable
 
 MODEL_HEADER = re.compile(r"^--\s*model:\s*([^\s]+)\s*$")
+SQL_HEADER_BLOCK = re.compile(r"\A\s*/\*\s*---\s*(.*?)\s*---\s*\*/", re.DOTALL)
 ModelKey = TypeVar("ModelKey", ModelId, str)
 
 
@@ -62,10 +70,10 @@ class IncrementalConfig(InputModel):
     def validate_keys(self) -> Self:
         if self.strategy == "append":
             if "keys" in self.model_fields_set:
-                raise ValueError("append does not take incremental_keys")
+                raise ValueError("append does not take keys")
             return self
         if not self.keys or any(not key for key in self.keys):
-            raise ValueError("expected incremental_keys: [column, ...]")
+            raise ValueError("expected keys: [column, ...]")
         if len(set(self.keys)) != len(self.keys):
             raise ValueError("duplicate incremental key")
         return self
@@ -83,6 +91,15 @@ class IncrementalConfig(InputModel):
         return f"(.{constructor} (fun a b => {' && '.join(terms)}))"
 
 
+class SqlHeader(InputModel):
+    model: ModelName
+    materialized: Omittable[
+        Annotated[Materialization, BeforeValidator(lambda value: Materialization(value))]
+    ] = None
+    incremental: Omittable[IncrementalConfig] = None
+    produces_change: Omittable[ChangeInput] = None
+
+
 @dataclass(frozen=True)
 class Resource:
     kind: str
@@ -92,7 +109,9 @@ class Resource:
     contents: str
     checksum: str
     module: str
+    materialized: Materialization | None = None
     incremental: IncrementalConfig | None = None
+    produces_change: ChangeInput | None = None
 
 
 @dataclass(frozen=True)
@@ -108,7 +127,18 @@ class Workspace:
 
 
 @dataclass(frozen=True)
+class SqlDag:
+    queries: dict[ModelId, Any]
+    tables: dict[tuple[str, str], Relation]
+    deps: dict[ModelId, list[ModelId]]
+    reads: dict[ModelId, set[ModelId]]
+    order: list[ModelId]
+
+
+@dataclass(frozen=True)
 class BoundProject:
+    catalog: Catalog
+    models: dict[ModelId, CatalogEntry]
     bound_queries: dict[ModelId, Any]
     bound_incrementals: dict[ModelId, tuple[Any, str]]
     base_deps: dict[ModelId, list[ModelId]]
@@ -117,6 +147,7 @@ class BoundProject:
     refresh_reads: dict[ModelId, set[ModelId]]
     dependencies: dict[ModelId, set[ModelId]]
     order: list[ModelId]
+    spec_dag: SqlDag
 
 
 @dataclass(frozen=True)
@@ -124,6 +155,7 @@ class GeneratedArtifacts:
     catalog_path: Path
     catalog_module: str
     query_paths: dict[ModelId, Path]
+    spec_paths: dict[ModelId, Path]
     goal_paths: dict[ModelId, Path]
 
 
@@ -139,33 +171,25 @@ def parse_model_header(
     return parse_model_id(match.group(1), path)
 
 
-def _parse_incremental_headers(contents: str) -> IncrementalConfig | None:
-    fields: dict[str, str] = {}
-    for line in contents.splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if not stripped.startswith("--"):
-            break
-        name, _, value = stripped[2:].partition(":")
-        name = name.strip()
-        if name in ("incremental", "incremental_keys"):
-            if name in fields:
-                raise ValueError(f"duplicate {name} header")
-            fields[name] = value.strip()
-    if not fields:
+def parse_sql_header(
+    contents: str, path: str | Path, *, required: bool = True
+) -> tuple[ModelId, SqlHeader] | None:
+    match = SQL_HEADER_BLOCK.match(contents)
+    if not match:
+        if required:
+            raise ProjectError(
+                f"{path}: SQL file must start with a '/* --- ... --- */' YAML header block"
+            )
         return None
-
-    payload: dict[str, object] = {"strategy": fields.get("incremental")}
-    if "incremental_keys" in fields:
-        try:
-            payload["keys"] = yaml.safe_load(fields["incremental_keys"])
-        except yaml.YAMLError as error:
-            raise ValueError("expected incremental_keys: [column, ...]") from error
     try:
-        return IncrementalConfig.model_validate(payload)
+        raw = yaml.safe_load(match.group(1))
+    except yaml.YAMLError as error:
+        raise ProjectError(f"{path}: invalid YAML header: {error}") from None
+    try:
+        header = SqlHeader.model_validate(raw)
     except ValidationError as error:
-        raise ValueError(validation_message(error)) from None
+        raise ProjectError(f"{path}: {validation_message(error)}") from None
+    return parse_model_id(header.model, path), header
 
 
 def _discover_resources(
@@ -186,19 +210,48 @@ def _discover_resources(
         except (OSError, UnicodeError) as error:
             raise ProjectError(f"{relative}: {error}") from None
 
-        model = parse_model_header(contents, relative)
-        assert model is not None
-        module = "" if kind == "query" else module_for_path(config.root, path)
-        incremental = None
-        if kind == "query":
-            try:
-                incremental = _parse_incremental_headers(contents)
-            except ValueError as error:
-                raise ProjectError(f"{relative}: {error}") from None
+        materialized: Materialization | None = None
+        incremental: IncrementalConfig | None = None
+        produces_change: ChangeInput | None = None
+        if kind in ("query", "spec"):
+            parsed_header = parse_sql_header(contents, relative)
+            assert parsed_header is not None
+            model, header = parsed_header
+            module = ""
+            materialized = header.materialized
+            incremental = header.incremental
+            produces_change = header.produces_change
+            if kind == "spec" and (
+                materialized is not None
+                or incremental is not None
+                or produces_change is not None
+            ):
+                raise ProjectError(
+                    f"{relative}: specs only accept 'model' in their header"
+                )
+        else:
+            model = parse_model_header(contents, relative)
+            assert model is not None
+            module = module_for_path(config.root, path)
 
         role = "incremental" if incremental is not None else kind
-        target = incremental_out if (incremental is not None and incremental_out is not None) else resources
-        resource = Resource(role, model, path.resolve(), relative, contents, sha256_bytes(raw), module, incremental)
+        target = (
+            incremental_out
+            if (incremental is not None and incremental_out is not None)
+            else resources
+        )
+        resource = Resource(
+            role,
+            model,
+            path.resolve(),
+            relative,
+            contents,
+            sha256_bytes(raw),
+            module,
+            materialized,
+            incremental,
+            produces_change,
+        )
         if model in target:
             raise ProjectError(
                 f"duplicate {role} for {model}: {target[model].relative_path} and {relative}"
@@ -217,7 +270,7 @@ def discover_workspace(config: ProjectConfig) -> Workspace:
 
     incremental_queries: dict[ModelId, Resource] = {}
     queries = _discover_resources(config, "query", config.paths.queries, ".sql", incremental_queries)
-    specs = _discover_resources(config, "spec", config.paths.specs, ".lean")
+    specs = _discover_resources(config, "spec", config.paths.specs, ".sql")
     proofs = _discover_resources(config, "proof", config.paths.proofs, ".lean")
 
     # Ensure no file is assigned to multiple roles.
@@ -247,27 +300,62 @@ def discover_workspace(config: ProjectConfig) -> Workspace:
         key = min(collisions)
         raise ProjectError(f"{'.'.join(key)} is declared as both a physical source and a SQL model")
 
-    undeclared = set(queries) - set(models)
-    if undeclared:
-        model = min(undeclared)
-        raise ProjectError(f"{queries[model].relative_path}: model {model} is missing catalog metadata")
+    spec_source_collisions = source_keys & {model.key for model in specs}
+    if spec_source_collisions:
+        key = min(spec_source_collisions)
+        raise ProjectError(f"{'.'.join(key)} is declared as both a physical source and a spec")
 
     missing_sql = set(models) - set(queries)
     if missing_sql:
         raise ProjectError(f"catalog model {min(missing_sql)} has no SQL query")
 
-    for kind, group in (("spec", specs), ("proof", proofs)):
-        orphan = set(group) - set(models)
-        if orphan:
-            model = min(orphan)
-            raise ProjectError(f"{group[model].relative_path}: {kind} references unknown model {model}")
+    orphan_proofs = set(proofs) - set(queries)
+    if orphan_proofs:
+        model = min(orphan_proofs)
+        raise ProjectError(f"{proofs[model].relative_path}: proof references unknown model {model}")
 
-    for model, declaration in models.items():
-        if declaration.materialized is Materialization.INCREMENTAL and model not in incremental_queries:
-            raise ProjectError(f"{model}: incremental materialization requires a refresh query")
-        contract = declaration.change_contract
-        if contract is not None and contract.kind != "arbitrary" and model not in incremental_queries:
-            raise ProjectError(f"{model}: produces_change requires a refresh query")
+    lean_origins: dict[str, ModelId] = {}
+    for model in sorted(queries):
+        ns = namespace_for_model("Models", model)
+        if ns in lean_origins:
+            raise ProjectError(
+                f"models {lean_origins[ns]} and {model} have the same generated Lean name {ns}"
+            )
+        lean_origins[ns] = model
+
+    for model, resource in sorted(queries.items()):
+        declaration = models.get(model)
+        inc_resource = incremental_queries.get(model)
+        if declaration is not None and declaration.is_query:
+            if resource.materialized is not None:
+                raise ProjectError(
+                    f"{resource.relative_path}: query endpoint {model} cannot declare materialized"
+                )
+            if inc_resource is not None:
+                raise ProjectError(
+                    f"{inc_resource.relative_path}: query endpoint {model} cannot have an incremental refresh query"
+                )
+            if resource.produces_change is not None:
+                raise ProjectError(
+                    f"{resource.relative_path}: query endpoint {model} cannot declare produces_change"
+                )
+        else:
+            if resource.materialized is None and inc_resource is None:
+                raise ProjectError(
+                    f"{resource.relative_path}: query {model} requires a catalog.yaml 'queries' entry "
+                    "(or set 'materialized: table | view | incremental')"
+                )
+            if (
+                resource.materialized is Materialization.INCREMENTAL
+                and inc_resource is None
+            ):
+                raise ProjectError(f"{model}: incremental materialization requires a refresh query")
+            if (
+                resource.produces_change is not None
+                and resource.produces_change != "arbitrary"
+                and inc_resource is None
+            ):
+                raise ProjectError(f"{model}: produces_change requires a refresh query")
 
     return Workspace(
         config=config,
@@ -305,28 +393,75 @@ def _output_mismatch(resource: Resource, expected: Sequence[Column], actual: Seq
     )
 
 
-def _bind_resource(
-    workspace: Workspace,
-    resource: Resource,
-    *,
-    previous: CatalogEntry | None = None,
-    sql_bindings: SqlBindings | None = None,
-):
-    declaration = workspace.models[resource.model]
-    try:
-        parsed = parse_sql_text(resource.contents, Path(resource.relative_path))
-        tree = bind_query(
-            parsed,
-            workspace.catalog,
-            parameters=declaration.parameters,
-            previous=previous,
-            sql_bindings=sql_bindings,
+def extract_table_refs(parsed: ParsedQuery) -> set[ModelId]:
+    """Extract all schema-qualified table references from a parsed SELECT."""
+    refs: set[ModelId] = set()
+    pending: list[object] = [parsed.statement]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.RangeVar) and node.schemaname and node.relname:
+            refs.add(ModelId(node.schemaname, node.relname))
+        pending.extend(syntax_children(node))
+    return refs
+
+
+def bind_sql_dag(
+    sources: Sequence[CatalogEntry],
+    resources: Mapping[ModelId, Resource],
+    declared_models: Mapping[ModelId, CatalogEntry],
+) -> SqlDag:
+    """Parse SQL resources, topologically sort by table refs, bind, and verify schemas."""
+    parsed: dict[ModelId, ParsedQuery] = {}
+    reads: dict[ModelId, set[ModelId]] = {}
+    resource_ids = set(resources)
+
+    for model, resource in sorted(resources.items()):
+        try:
+            query = parse_sql_text(resource.contents, Path(resource.relative_path))
+        except TranslationError as error:
+            raise ProjectError(str(error)) from None
+        parsed[model] = query
+        model_reads = extract_table_refs(query) & resource_ids
+        for ref in sorted(model_reads):
+            target_decl = declared_models.get(ref)
+            if target_decl is not None and target_decl.is_query:
+                raise ProjectError(
+                    f"{resource.relative_path}: cannot read query endpoint '{ref}' as a relation"
+                )
+        reads[model] = model_reads
+
+    order = topological_sort(sorted(resources), reads)
+    tables: dict[tuple[str, str], Relation] = {
+        src.key: Relation(src.schema, src.name, src.columns, is_source=True)
+        for src in sources
+    }
+    bound: dict[ModelId, Any] = {}
+    deps: dict[ModelId, list[ModelId]] = {}
+
+    for model in order:
+        declaration = declared_models.get(model)
+        parameters = declaration.parameters if declaration is not None else ()
+        try:
+            tree = bind_query(parsed[model], tables, parameters=parameters)
+        except TranslationError as error:
+            raise ProjectError(str(error)) from None
+        bound[model] = tree
+        deps[model] = sorted(
+            ModelId(rel.schema, rel.name) for rel in relation_inputs(tree)
         )
-    except TranslationError as error:
-        raise ProjectError(str(error)) from None
-    if tree.columns != declaration.columns:
-        raise ProjectError(_output_mismatch(resource, declaration.columns, tree.columns))
-    return parsed, tree
+        if declaration is None or not declaration.is_query:
+            tables[model.key] = Relation(
+                model.schema, model.name, tree.columns, is_source=False
+            )
+
+    for model in order:
+        declaration = declared_models.get(model)
+        if declaration is not None and bound[model].columns != declaration.columns:
+            raise ProjectError(
+                _output_mismatch(resources[model], declaration.columns, bound[model].columns)
+            )
+
+    return SqlDag(queries=bound, tables=tables, deps=deps, reads=reads, order=order)
 
 
 def topological_sort(
@@ -369,31 +504,92 @@ def upstream_closure(
 
 
 def bind_workspace(workspace: Workspace) -> BoundProject:
-    """Bind all SQL queries against the catalog and construct the model DAG."""
-    bound_queries: dict[ModelId, Any] = {}
-    base_deps: dict[ModelId, list[ModelId]] = {}
-    base_reads: dict[ModelId, set[ModelId]] = {}
+    """Bind implementation queries and the spec mirror workspace into DAGs."""
+    impl_dag = bind_sql_dag(
+        workspace.catalog.sources,
+        workspace.queries,
+        workspace.models,
+    )
 
-    for model, resource in sorted(workspace.queries.items()):
-        sql_bindings = SqlBindings()
-        _, tree = _bind_resource(workspace, resource, sql_bindings=sql_bindings)
-        bound_queries[model] = tree
-        base_deps[model] = sorted(ModelId(entry.schema, entry.name) for entry in relation_inputs(tree))
-        base_reads[model] = {ModelId(*entry.key) for _, entry in sql_bindings.relations}
+    bound_models: dict[ModelId, CatalogEntry] = {}
+    for model in sorted(workspace.queries):
+        full_res = workspace.queries[model]
+        inc_res = workspace.incremental_queries.get(model)
+        columns = impl_dag.queries[model].columns
+        declaration = workspace.models.get(model)
+        if declaration is not None and declaration.is_query:
+            bound_models[model] = declaration
+            continue
+        if (
+            inc_res is not None
+            and inc_res.produces_change is not None
+            and full_res.produces_change is not None
+            and inc_res.produces_change != full_res.produces_change
+        ):
+            raise ProjectError(
+                f"{inc_res.relative_path}: conflicting produces_change for {model}"
+            )
+        raw_change = (
+            inc_res.produces_change
+            if (inc_res is not None and inc_res.produces_change is not None)
+            else full_res.produces_change
+        )
+        change_origin = (
+            inc_res.relative_path
+            if (inc_res is not None and inc_res.produces_change is not None)
+            else full_res.relative_path
+        )
+        try:
+            header_contract = parse_change_contract(raw_change, "produces_change", columns)
+        except CatalogError as error:
+            raise ProjectError(f"{change_origin}: {error}") from None
+
+        materialized = full_res.materialized or Materialization.INCREMENTAL
+        bound_models[model] = CatalogEntry(
+            *model.key,
+            columns,
+            role=materialized,
+            logical_name=model.key,
+            change_contract=header_contract,
+        )
+
+    bound_catalog = Catalog(
+        (*workspace.catalog.sources, *(bound_models[m] for m in sorted(bound_models)))
+    )
 
     bound_incrementals: dict[ModelId, tuple[Any, str]] = {}
     refresh_deps: dict[ModelId, list[ModelId]] = {}
     refresh_reads: dict[ModelId, set[ModelId]] = {}
     dependencies: dict[ModelId, set[ModelId]] = {
-        model: set(upstream) for model, upstream in base_reads.items()
+        model: set(upstream) for model, upstream in impl_dag.reads.items()
     }
+    query_ids = set(workspace.queries)
 
     for model, resource in sorted(workspace.incremental_queries.items()):
-        target = workspace.models[model]
+        target = bound_models[model]
         if target.materialized not in {Materialization.TABLE, Materialization.INCREMENTAL}:
             raise ProjectError(f"{model}: incremental SQL requires a table model")
-        sql_bindings = SqlBindings()
-        _, tree = _bind_resource(workspace, resource, previous=target, sql_bindings=sql_bindings)
+        try:
+            parsed = parse_sql_text(resource.contents, Path(resource.relative_path))
+        except TranslationError as error:
+            raise ProjectError(str(error)) from None
+        raw_reads = (extract_table_refs(parsed) & query_ids) - {model}
+        for ref in sorted(raw_reads):
+            target_decl = bound_models.get(ref)
+            if target_decl is not None and target_decl.is_query:
+                raise ProjectError(
+                    f"{resource.relative_path}: cannot read query endpoint '{ref}' as a relation"
+                )
+        try:
+            tree = bind_query(
+                parsed,
+                impl_dag.tables,
+                previous=impl_dag.tables[model.key],
+            )
+        except TranslationError as error:
+            raise ProjectError(str(error)) from None
+        if tree.columns != target.columns:
+            raise ProjectError(_output_mismatch(resource, target.columns, tree.columns))
         assert resource.incremental is not None
         try:
             strategy = resource.incremental.lean_strategy(target.columns)
@@ -401,21 +597,40 @@ def bind_workspace(workspace: Workspace) -> BoundProject:
             raise ProjectError(f"{resource.relative_path}: {error}") from None
         bound_incrementals[model] = (tree, strategy)
         refresh_deps[model] = sorted(
-            ModelId(entry.schema, entry.name) for entry in relation_inputs(tree)
+            ModelId(rel.schema, rel.name) for rel in relation_inputs(tree)
         )
-        refresh_reads[model] = {ModelId(*entry.key) for _, entry in sql_bindings.relations}
-        dependencies[model].update(refresh_reads[model])
+        refresh_reads[model] = raw_reads
+        dependencies[model].update(raw_reads)
 
     order = topological_sort(sorted(workspace.queries), dependencies)
+
+    spec_dag = bind_sql_dag(
+        workspace.catalog.sources,
+        workspace.specs,
+        bound_models,
+    )
+    target_specs = set(workspace.specs) & set(bound_models)
+    used_specs = upstream_closure(target_specs, spec_dag.reads)
+    unused_specs = set(workspace.specs) - used_specs
+    if unused_specs:
+        model = min(unused_specs)
+        raise ProjectError(
+            f"{workspace.specs[model].relative_path}: spec {model} is neither a target model "
+            "nor referenced by any target spec"
+        )
+
     return BoundProject(
-        bound_queries=bound_queries,
+        catalog=bound_catalog,
+        models=bound_models,
+        bound_queries=impl_dag.queries,
         bound_incrementals=bound_incrementals,
-        base_deps=base_deps,
-        base_reads=base_reads,
+        base_deps=impl_dag.deps,
+        base_reads=impl_dag.reads,
         refresh_deps=refresh_deps,
         refresh_reads=refresh_reads,
         dependencies=dependencies,
         order=order,
+        spec_dag=spec_dag,
     )
 
 
@@ -428,8 +643,8 @@ def _quantify(binders: Sequence[str], proposition: str) -> str:
     return "∀ " + "\n    ".join(binders) + ",\n  " + proposition if binders else proposition
 
 
-def _params_type(workspace: Workspace, model: ModelId, catalog_module: str) -> str | None:
-    if workspace.models[model].parameters:
+def _params_type(models: Mapping[ModelId, CatalogEntry], model: ModelId, catalog_module: str) -> str | None:
+    if models[model].parameters:
         return f"{catalog_module}.{namespace_for_model('Models', model)}.Params"
     return None
 
@@ -474,25 +689,31 @@ def _prune_stale_lean(directory: Path, keep: set[Path]) -> None:
                 pass
 
 
-def emit_catalog_file(workspace: Workspace) -> tuple[Path, str]:
+def emit_catalog_file(workspace: Workspace, catalog: Catalog | None = None) -> tuple[Path, str]:
     artifact_dir = workspace.config.artifact_dir
     ensure_ignored_directory(artifact_dir)
     catalog_path = artifact_dir / "Catalog.lean"
     catalog_module = module_for_path(artifact_dir, catalog_path)
-    source = _generated_header(None) + emit_catalog_lean(workspace.catalog, module=catalog_module)
+    source = _generated_header(None) + emit_catalog_lean(
+        catalog or workspace.catalog, module=catalog_module
+    )
     _write_if_changed(catalog_path, source)
     return catalog_path, catalog_module
 
 
 def emit_lean(workspace: Workspace, bound: BoundProject) -> GeneratedArtifacts:
-    """Emit Catalog.lean, Queries/*.lean, and Goals/*.lean into the artifact directory."""
+    """Emit Catalog.lean, Queries/*.lean, Specs/*.lean, and Goals/*.lean into the artifact directory."""
     artifact_dir = workspace.config.artifact_dir
-    catalog_path, catalog_module = emit_catalog_file(workspace)
-    input_names = {model: f"input{i}" for i, model in enumerate(sorted(workspace.models))}
+    catalog_path, catalog_module = emit_catalog_file(workspace, bound.catalog)
+    input_names = {model: f"input{i}" for i, model in enumerate(sorted(bound.models))}
     positions = {model: i for i, model in enumerate(bound.order)}
 
-    def upstreams(direct: Iterable[ModelId], graph: Mapping[ModelId, Iterable[ModelId]]) -> list[ModelId]:
-        return sorted(upstream_closure(direct, graph), key=positions.__getitem__)
+    def upstreams(
+        direct: Iterable[ModelId],
+        graph: Mapping[ModelId, Iterable[ModelId]],
+        order_positions: Mapping[ModelId, int] = positions,
+    ) -> list[ModelId]:
+        return sorted(upstream_closure(direct, graph), key=order_positions.__getitem__)
 
     query_paths: dict[ModelId, Path] = {}
     for model in bound.order:
@@ -501,13 +722,50 @@ def emit_lean(workspace: Workspace, bound: BoundProject) -> GeneratedArtifacts:
         query_paths[model] = query_path
         query_source = _generated_header(model) + bright_emit_lean(
             lower_query(bound.bound_queries[model]),
-            workspace.catalog,
+            bound.catalog,
             catalog_module=catalog_module,
             namespace=query_namespace,
             model_inputs=_input_binders(bound.base_deps[model], input_names, catalog_module),
-            params_type_name=_params_type(workspace, model, catalog_module),
+            params_type_name=_params_type(bound.models, model, catalog_module),
         )
         _write_if_changed(query_path, query_source)
+
+    spec_dag = bound.spec_dag
+    spec_input_names = {
+        model: f"specInput{i}" for i, model in enumerate(sorted(spec_dag.queries))
+    }
+    spec_positions = {model: i for i, model in enumerate(spec_dag.order)}
+    spec_paths: dict[ModelId, Path] = {}
+    for spec_model in spec_dag.order:
+        spec_namespace = namespace_for_model("Specs", spec_model)
+        spec_path = (
+            artifact_dir
+            / "Specs"
+            / spec_model.lean_parts[0]
+            / f"{spec_model.lean_parts[1]}.lean"
+        )
+        spec_paths[spec_model] = spec_path
+        spec_model_inputs = {
+            dep.key: (
+                spec_input_names[dep],
+                lean_schema(spec_dag.tables[dep.key].columns),
+            )
+            for dep in spec_dag.deps[spec_model]
+        }
+        spec_params = (
+            _params_type(bound.models, spec_model, catalog_module)
+            if spec_model in bound.models
+            else None
+        )
+        spec_source = _generated_header(spec_model) + bright_emit_lean(
+            lower_query(spec_dag.queries[spec_model]),
+            bound.catalog,
+            catalog_module=catalog_module,
+            namespace=spec_namespace,
+            model_inputs=spec_model_inputs,
+            params_type_name=spec_params,
+        )
+        _write_if_changed(spec_path, spec_source)
 
     goal_paths: dict[ModelId, Path] = {}
     for model in bound.order:
@@ -518,6 +776,11 @@ def emit_lean(workspace: Workspace, bound: BoundProject) -> GeneratedArtifacts:
         goal_path = artifact_dir / "Goals" / model.lean_parts[0] / f"{model.lean_parts[1]}.lean"
         goal_paths[model] = goal_path
         linked = upstreams(bound.dependencies[model], bound.base_reads)
+        spec_upstreams = (
+            upstreams(spec_dag.deps[model], spec_dag.deps, spec_positions)
+            if spec is not None
+            else []
+        )
         refresh_source = ""
         refresh_inputs = bound.refresh_deps.get(model, [])
         if refresh is not None:
@@ -526,7 +789,7 @@ def emit_lean(workspace: Workspace, bound: BoundProject) -> GeneratedArtifacts:
             schema = f"{catalog_module}.{namespace_for_model('Models', model)}.OutputSchema"
             refresh_source = bright_emit_lean(
                 lower_query(tree),
-                workspace.catalog,
+                bound.catalog,
                 namespace=refresh_namespace,
                 catalog_module=catalog_module,
                 model_inputs=_input_binders(refresh_inputs, input_names, catalog_module),
@@ -537,14 +800,17 @@ def emit_lean(workspace: Workspace, bound: BoundProject) -> GeneratedArtifacts:
                 f"IncrementalStrategy (Row {schema}) :=\n  {strategy}\n"
             )
         goal_source = _goal_source(
-            workspace,
+            bound,
             model,
-            spec.module if spec else None,
+            spec is not None,
             catalog_module,
             bound.base_deps,
             input_names,
             linked=linked,
             full_upstreams=upstreams(bound.base_deps[model], bound.base_deps),
+            spec_dag=spec_dag,
+            spec_input_names=spec_input_names,
+            spec_upstreams=spec_upstreams,
             refresh_source=refresh_source,
             refresh_dependencies=refresh_inputs,
             incremental_upstreams=(
@@ -556,26 +822,31 @@ def emit_lean(workspace: Workspace, bound: BoundProject) -> GeneratedArtifacts:
         _write_if_changed(goal_path, goal_source)
 
     _prune_stale_lean(artifact_dir / "Queries", set(query_paths.values()))
+    _prune_stale_lean(artifact_dir / "Specs", set(spec_paths.values()))
     _prune_stale_lean(artifact_dir / "Goals", set(goal_paths.values()))
 
     return GeneratedArtifacts(
         catalog_path=catalog_path,
         catalog_module=catalog_module,
         query_paths=query_paths,
+        spec_paths=spec_paths,
         goal_paths=goal_paths,
     )
 
 
 def _goal_source(
-    workspace: Workspace,
+    bound: BoundProject,
     model: ModelId,
-    spec_module: str | None,
+    has_spec: bool,
     catalog_module: str,
     base_dependencies: Mapping[ModelId, Sequence[ModelId]],
     input_names: Mapping[ModelId, str],
     *,
     linked: Sequence[ModelId],
     full_upstreams: Sequence[ModelId],
+    spec_dag: SqlDag,
+    spec_input_names: Mapping[ModelId, str],
+    spec_upstreams: Sequence[ModelId],
     refresh_source: str,
     refresh_dependencies: Sequence[ModelId],
     incremental_upstreams: Sequence[ModelId],
@@ -583,8 +854,9 @@ def _goal_source(
     query_namespace = namespace_for_model("Queries", model)
     namespace = namespace_for_model("Goals", model)
     imports = [query_namespace, *(namespace_for_model("Queries", dep) for dep in linked)]
-    if spec_module is not None:
-        imports.append(spec_module)
+    if has_spec:
+        imports.append(namespace_for_model("Specs", model))
+        imports.extend(namespace_for_model("Specs", dep) for dep in spec_upstreams)
     source = _generated_header(model) + "".join(f"import {module}\n" for module in imports)
     source += refresh_source + f"\nnamespace {namespace}\n\nopen FlameCore\n"
 
@@ -594,48 +866,68 @@ def _goal_source(
         query = f"{namespace_for_model('Queries', target)}.query"
         return f"({query} {' '.join(args)})" if args else query
 
+    def call_spec(target: ModelId, *, params: bool = False) -> str:
+        args = ["params"] if params else []
+        args.extend(spec_input_names[dep] for dep in spec_dag.deps[target])
+        spec_query = f"{namespace_for_model('Specs', target)}.query"
+        return f"({spec_query} {' '.join(args)})" if args else spec_query
+
     def row_binders(upstreams: Sequence[ModelId], suffix: str = "") -> list[str]:
         return [
             f"({name}{suffix} : Bag (Row {schema}))"
             for name, schema in _input_binders(upstreams, input_names, catalog_module).values()
         ]
 
-    def valid_instance(upstreams: Sequence[ModelId], suffix: str = "") -> str:
+    def spec_row_binders(upstreams: Sequence[ModelId]) -> list[str]:
+        return [
+            f"({spec_input_names[dep]} : Bag (Row {lean_schema(spec_dag.tables[dep.key].columns)}))"
+            for dep in upstreams
+        ]
+
+    def valid_instance(
+        upstreams: Sequence[ModelId],
+        spec_ups: Sequence[ModelId] = (),
+        suffix: str = "",
+    ) -> str:
         valid = f"{catalog_module}.ValidInstance"
-        if not upstreams:
+        if not upstreams and not spec_ups:
             return valid
         conditions = [f"{valid} db"]
         conditions.extend(
             f"{call_query(dep, suffix)}.asRelation db {input_names[dep]}{suffix}"
             for dep in upstreams
         )
+        conditions.extend(
+            f"{call_spec(dep)}.asRelation db {spec_input_names[dep]}"
+            for dep in spec_ups
+        )
         return "(fun db => " + " ∧\n      ".join(conditions) + ")"
 
-    params_type = _params_type(workspace, model, catalog_module)
+    params_type = _params_type(bound.models, model, catalog_module)
     goals: list[tuple[str, str]] = []
 
     def add_goal(name: str, binders: Sequence[str], proposition: str) -> None:
         goals.append((name, _quantify(binders, proposition)))
 
-    if spec_module is not None:
-        spec = f"{namespace_for_model('Specs', model)}.spec"
-        binders = row_binders(full_upstreams)
+    if has_spec:
+        spec_namespace = namespace_for_model("Specs", model)
+        binders = row_binders(full_upstreams) + spec_row_binders(spec_upstreams)
         if params_type:
             binders.insert(0, f"(params : {params_type})")
-            spec = f"({spec} params)"
         add_goal(
             "FullGoal",
             binders,
             (
-                f"{call_query(model, params=bool(params_type))}.SatisfiesUnder\n"
+                f"{call_query(model, params=bool(params_type))}.RefinesUnder\n"
                 f"    {query_namespace}.columnNames\n"
-                f"    {spec}\n"
-                f"    {valid_instance(full_upstreams)}"
+                f"    {call_spec(model, params=bool(params_type))}\n"
+                f"    {spec_namespace}.columnNames\n"
+                f"    {valid_instance(full_upstreams, spec_upstreams)}"
             ),
         )
 
     if refresh_source:
-        source_changes = list(scoped_source_parameters(workspace.catalog.sources))
+        source_changes = list(scoped_source_parameters(bound.catalog.sources))
         binders = [f"({name} : {dtype} → Bool)" for name, dtype in source_changes]
         valid_change = f"{catalog_module}.ValidChange"
         if source_changes:
@@ -651,7 +943,7 @@ def _goal_source(
                 name = input_names[dep]
                 dep_before = call_query(dep, "Before")
                 dep_after = call_query(dep, "After")
-                step = f"{catalog_module}.{workspace.models[dep].model_namespace}.changeStep"
+                step = f"{catalog_module}.{bound.models[dep].model_namespace}.changeStep"
                 lines.append(
                     f"{receiver}.derive {dep_before} {dep_after} {step} fun {name}Before {name}After t =>"
                 )
@@ -671,7 +963,7 @@ def _goal_source(
             wrap_transition(f"t.preserves {full_before} {refresh_query} {strategy}{after_query}"),
         )
 
-        target = workspace.models[model]
+        target = bound.models[model]
         contract = target.change_contract
         if contract is not None and contract.kind != "arbitrary":
             output_change = f"{catalog_module}.{target.model_namespace}.producesChange"
@@ -700,24 +992,23 @@ def _goal_source(
     return source + definitions + f"\ndef Goal : Prop := {conjunction}\n\nend {namespace}\n"
 
 
-def local_import_hashes(root: Path, path: Path) -> dict[str, str]:
-    found: dict[str, str] = {}
-    pending = [path]
-    seen = {path.resolve()}
+def referenced_specs(workspace: Workspace, model: ModelId) -> list[Resource]:
+    """Return the target spec and all transitively referenced upstream spec files."""
+    if model not in workspace.specs:
+        return []
+    found: dict[ModelId, Resource] = {}
+    pending = [model]
     while pending:
         current = pending.pop()
-        try:
-            contents = current.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
+        if current in found or current not in workspace.specs:
             continue
-        for line in contents.splitlines():
-            match = re.match(r"^\s*import\s+(.+?)\s*$", line)
-            if not match:
-                continue
-            for module in match.group(1).split():
-                imported = root / Path(*module.split(".")).with_suffix(".lean")
-                if imported.is_file() and imported.resolve() not in seen:
-                    seen.add(imported.resolve())
-                    pending.append(imported.resolve())
-                    found[relative_posix(root, imported)] = file_hash(imported)
-    return found
+        resource = workspace.specs[current]
+        found[current] = resource
+        try:
+            parsed = parse_sql_text(resource.contents, Path(resource.relative_path))
+        except TranslationError:
+            continue
+        for ref in extract_table_refs(parsed):
+            if ref in workspace.specs and ref not in found:
+                pending.append(ref)
+    return [found[key] for key in sorted(found)]

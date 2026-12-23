@@ -3,12 +3,26 @@
 from flame.catalog import Catalog
 
 from .bind import bind_query
-from .block import Query, relation_inputs, source_inputs
+from .block import Query, Relation, relation_inputs, source_inputs
 from .emit import emit_lean as _emit_lean
 from .errors import TranslationError
 from .lower import lower_query
 from .parse import ParsedQuery, parse_sql_file, parse_sql_text
 from .plan import LoweredQuery
+
+
+def relations_from_catalog(catalog: Catalog) -> dict[tuple[str, str], Relation]:
+    """Build Bright's relation map from all SQL-readable entries in a Catalog."""
+    return {
+        entry.key: Relation(
+            entry.schema,
+            entry.name,
+            entry.columns,
+            is_source=entry.role == "source",
+        )
+        for entry in catalog.entries
+        if not entry.is_query
+    }
 
 
 def emit_lean(
@@ -39,6 +53,7 @@ __all__ = [
     "LoweredQuery",
     "ParsedQuery",
     "Query",
+    "Relation",
     "TranslationError",
     "bind_query",
     "emit_lean",
@@ -46,5 +61,6 @@ __all__ = [
     "parse_sql_file",
     "parse_sql_text",
     "relation_inputs",
+    "relations_from_catalog",
     "source_inputs",
 ]

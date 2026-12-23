@@ -5,10 +5,12 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from support import ROOT, run_flame, workspace
+from support import ROOT, run_flame, workspace, write
 
-from flame.config import ProjectConfig, ProjectError
+from flame.catalog import Materialization
+from flame.config import ModelId, ProjectConfig, ProjectError
 from flame.translate import bind_workspace
+from flame.verify import spec_fingerprint
 
 CONFIG = 'name = "warehouse"\n'
 SOURCES = """
@@ -230,25 +232,31 @@ class DiscoveryTests(unittest.TestCase):
         root.joinpath("queries/catalog.yaml").write_text(MODELS, encoding="utf-8")
         root.joinpath("queries/active.sql").write_text(
             textwrap.dedent("""\
-            -- model: analytics.active_orders
+            /* ---
+            model: analytics.active_orders
+            materialized: table
+            --- */
             SELECT id FROM sales.orders WHERE active
         """),
             encoding="utf-8",
         )
         root.joinpath("queries/paid.sql").write_text(
             textwrap.dedent("""\
-            -- model: analytics.paid_orders
+            /* ---
+            model: analytics.paid_orders
+            materialized: table
+            --- */
             SELECT id FROM analytics.active_orders
         """),
             encoding="utf-8",
         )
         root.joinpath("specs").mkdir()
         for name, model in (
-            ("ActiveOrders", "active_orders"),
-            ("PaidOrders", "paid_orders"),
+            ("active_orders", "active_orders"),
+            ("paid_orders", "paid_orders"),
         ):
-            root.joinpath("specs", name + ".lean").write_text(
-                f"-- model: analytics.{model}\nnamespace Specs.Analytics.{name}\nend Specs.Analytics.{name}\n",
+            root.joinpath("specs", name + ".sql").write_text(
+                f"/* --- model: analytics.{model} --- */\nSELECT id FROM sales.orders WHERE active\n",
                 encoding="utf-8",
             )
 
@@ -265,7 +273,7 @@ class DiscoveryTests(unittest.TestCase):
             (artifact / "old.sql").write_text("SELECT 0", encoding="utf-8")
             (root / "flame.toml").write_text(
                 CONFIG
-                + '\n[paths]\nqueries = ["**/*.sql"]\nexclude = ["**/ignored.sql"]\n',
+                + '\n[paths]\nqueries = ["queries/**/*.sql"]\nexclude = ["**/ignored.sql"]\n',
                 encoding="utf-8",
             )
 
@@ -280,7 +288,7 @@ class DiscoveryTests(unittest.TestCase):
             root = Path(directory)
             self.make_project(root)
             root.joinpath("queries/paid.sql").write_text(
-                "-- model: analytics.paid_orders\nSELECT active FROM sales.orders\n",
+                "/* ---\nmodel: analytics.paid_orders\nmaterialized: table\n--- */\nSELECT active FROM sales.orders\n",
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(ProjectError, "SQL output does not match"):
@@ -289,7 +297,7 @@ class DiscoveryTests(unittest.TestCase):
             root.joinpath("queries/paid.sql").write_text(
                 "SELECT id FROM analytics.active_orders\n", encoding="utf-8"
             )
-            with self.assertRaisesRegex(ProjectError, "first nonblank line"):
+            with self.assertRaisesRegex(ProjectError, "YAML header block"):
                 workspace(root)
 
     def test_parameters_are_positional_and_scoped_to_the_model(self):
@@ -308,7 +316,7 @@ class DiscoveryTests(unittest.TestCase):
                 )
             )
             query = root / "queries/paid.sql"
-            header = "-- model: analytics.paid_orders\n"
+            header = "/* --- model: analytics.paid_orders --- */\n"
             query.write_text(
                 header
                 + "SELECT id FROM analytics.active_orders WHERE $1 AND (id = $2 OR id > $2)"
@@ -324,7 +332,7 @@ class DiscoveryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ProjectError, error):
                     bind_workspace(workspace(root))
             root.joinpath("queries/active.sql").write_text(
-                "-- model: analytics.active_orders\nSELECT id FROM analytics.paid_orders"
+                "/* ---\nmodel: analytics.active_orders\nmaterialized: table\n--- */\nSELECT id FROM analytics.paid_orders"
             )
             with self.assertRaisesRegex(ProjectError, "cannot read query endpoint"):
                 bind_workspace(workspace(root))
@@ -334,10 +342,139 @@ class DiscoveryTests(unittest.TestCase):
             root = Path(directory)
             self.make_project(root)
             (root / "queries/active.sql").write_text(
-                "-- model: analytics.active_orders\nSELECT id FROM analytics.paid_orders",
+                "/* ---\nmodel: analytics.active_orders\nmaterialized: table\n--- */\nSELECT id FROM analytics.paid_orders",
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(
                 ProjectError, "model cycle involving analytics"
             ):
                 bind_workspace(workspace(root))
+
+    def test_undeclared_intermediate_models_infer_schema_and_materialization(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_project(root)
+            # Only declare the pinned target paid_orders in catalog.yaml;
+            # active_orders and a new staging view are undeclared intermediates.
+            (root / "queries/catalog.yaml").write_text(
+                """
+models:
+  - name: paid_orders
+    schema: analytics
+    columns:
+      - {name: id, data_type: int4, nullable: false}
+""",
+                encoding="utf-8",
+            )
+            (root / "specs/active_orders.sql").unlink()
+            write(
+                root,
+                "queries/staging.sql",
+                "/* ---\nmodel: staging.orders_view\nmaterialized: view\n--- */\nSELECT id, active FROM sales.orders\n",
+            )
+            write(
+                root,
+                "queries/active.sql",
+                "/* ---\nmodel: analytics.active_orders\nmaterialized: table\n--- */\nSELECT id FROM staging.orders_view WHERE active\n",
+            )
+            bound = bind_workspace(workspace(root))
+            self.assertEqual(
+                bound.models[ModelId("staging", "orders_view")].materialized,
+                Materialization.VIEW,
+            )
+            self.assertEqual(
+                bound.models[ModelId("analytics", "active_orders")].materialized,
+                Materialization.TABLE,
+            )
+            self.assertEqual(
+                bound.order,
+                [
+                    ModelId("staging", "orders_view"),
+                    ModelId("analytics", "active_orders"),
+                    ModelId("analytics", "paid_orders"),
+                ],
+            )
+
+            # Without materialized, an undeclared SQL file defaults to a query and requires catalog.yaml.
+            write(
+                root,
+                "queries/active.sql",
+                "/* --- model: analytics.active_orders --- */\nSELECT id FROM staging.orders_view WHERE active\n",
+            )
+            with self.assertRaisesRegex(ProjectError, "requires a catalog.yaml 'queries' entry"):
+                workspace(root)
+
+    def test_spec_mirror_dag_and_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_project(root)
+            (root / "specs/active_orders.sql").unlink()
+            write(
+                root,
+                "specs/base_orders.sql",
+                "/* --- model: spec_helpers.base_orders --- */\nSELECT id FROM sales.orders WHERE active\n",
+            )
+            write(
+                root,
+                "specs/paid_orders.sql",
+                "/* --- model: analytics.paid_orders --- */\nSELECT id FROM spec_helpers.base_orders\n",
+            )
+            ws = workspace(root)
+            bound = bind_workspace(ws)
+            self.assertEqual(
+                bound.spec_dag.order,
+                [
+                    ModelId("spec_helpers", "base_orders"),
+                    ModelId("analytics", "paid_orders"),
+                ],
+            )
+            before_fp = spec_fingerprint(ws, ModelId("analytics", "paid_orders"))
+            write(
+                root,
+                "specs/base_orders.sql",
+                "/* --- model: spec_helpers.base_orders --- */\nSELECT id FROM sales.orders WHERE active = TRUE\n",
+            )
+            after_fp = spec_fingerprint(workspace(root), ModelId("analytics", "paid_orders"))
+            self.assertNotEqual(before_fp, after_fp)
+
+            # Unused non-target spec file is rejected (catches typos).
+            write(
+                root,
+                "specs/typo.sql",
+                "/* --- model: analytics.paid_orderz --- */\nSELECT id FROM sales.orders\n",
+            )
+            with self.assertRaisesRegex(ProjectError, "neither a target model"):
+                bind_workspace(workspace(root))
+            (root / "specs/typo.sql").unlink()
+
+            # Spec cannot read an implementation model that is not in specs/.
+            write(
+                root,
+                "specs/paid_orders.sql",
+                "/* --- model: analytics.paid_orders --- */\nSELECT id FROM analytics.active_orders\n",
+            )
+            with self.assertRaisesRegex(ProjectError, "unknown relation"):
+                bind_workspace(workspace(root))
+
+            # Spec cycle is rejected.
+            write(
+                root,
+                "specs/base_orders.sql",
+                "/* --- model: spec_helpers.base_orders --- */\nSELECT id FROM analytics.paid_orders\n",
+            )
+            write(
+                root,
+                "specs/paid_orders.sql",
+                "/* --- model: analytics.paid_orders --- */\nSELECT id FROM spec_helpers.base_orders\n",
+            )
+            with self.assertRaisesRegex(ProjectError, "model cycle"):
+                bind_workspace(workspace(root))
+
+            # Spec colliding with a physical source is rejected.
+            write(
+                root,
+                "specs/source_collision.sql",
+                "/* --- model: sales.orders --- */\nSELECT id FROM sales.orders\n",
+            )
+            with self.assertRaisesRegex(ProjectError, "both a physical source and a spec"):
+                workspace(root)

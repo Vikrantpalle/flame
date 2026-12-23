@@ -431,9 +431,9 @@ def lower_from(
 ) -> tuple[Plan, dict[int, int]]:
     if isinstance(item, block.RelationRef):
         leaf = (
-            plan.Scan(item.entry.key)
-            if item.entry.role == "source"
-            else plan.ModelRows(item.entry.key)
+            plan.Scan(item.relation.key)
+            if item.relation.is_source
+            else plan.ModelRows(item.relation.key)
         )
         return Plan(item.columns, leaf), {item.source_id: 0}
     if isinstance(item, block.PreviousRef):

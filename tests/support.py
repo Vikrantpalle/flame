@@ -68,12 +68,12 @@ path = "{ROOT.as_posix()}"
 
 [[lean_lib]]
 name = "Warehouse"
-globs = ["specs.+", "proofs.+"]
+globs = ["proofs.+"]
 
 [[lean_lib]]
 name = "Generated"
 srcDir = ".flame"
-globs = ["Catalog", "Queries.+", "Goals.+"]
+globs = ["Catalog", "Queries.+", "Specs.+", "Goals.+"]
 """,
     )
 

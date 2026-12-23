@@ -3,7 +3,15 @@ import unittest
 import yaml
 from support import check_lean
 
-from flame.catalog import CatalogError, ChangeContract, parse_catalog
+from flame.catalog import (
+    Catalog,
+    CatalogEntry,
+    CatalogError,
+    ChangeContract,
+    Materialization,
+    parse_catalog,
+    parse_change_contract,
+)
 from flame.catalog_emit import emit_catalog_lean, fingerprint, table_ids
 
 COLUMNS = [
@@ -27,7 +35,7 @@ def catalog_with(value=MISSING):
                 "sources": [
                     {"name": "raw", "tables": [entry("events", "change", value)]}
                 ],
-                "models": [entry("events", "produces_change", value)],
+                "models": [{"name": "events", "columns": COLUMNS}],
             }
         )
     )
@@ -45,9 +53,9 @@ class ChangeContractTests(unittest.TestCase):
             with self.subTest(value=value):
                 catalog = catalog_with(value)
                 self.assertEqual(catalog.sources[0].change_contract, expected)
-                self.assertEqual(catalog.models[0].change_contract, expected)
+                self.assertIsNone(catalog.models[0].change_contract)
 
-    def test_reject_invalid_contracts_on_sources_and_models(self):
+    def test_reject_invalid_contracts_on_sources(self):
         cases = [
             (None, "omit the field"),
             ("watermark", "append_only"),
@@ -66,23 +74,24 @@ class ChangeContractTests(unittest.TestCase):
             for dtype in ("bool", "text", "numeric")
         ]
         for value, message in cases:
-            for field in ("change", "produces_change"):
-                declaration = entry("events", field, value, columns)
-                data = (
-                    {"sources": [{"name": "raw", "tables": [declaration]}]}
-                    if field == "change"
-                    else {"models": [declaration]}
-                )
-                with (
-                    self.subTest(field=field, value=value),
-                    self.assertRaisesRegex(CatalogError, message),
-                ):
-                    parse_catalog(yaml.safe_dump(data))
+            declaration = entry("events", "change", value, columns)
+            data = {"sources": [{"name": "raw", "tables": [declaration]}]}
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(CatalogError, message),
+            ):
+                parse_catalog(yaml.safe_dump(data))
 
-    def test_queries_cannot_declare_produces_change(self):
-        data = {"queries": [entry("events", "produces_change", "append_only")]}
-        with self.assertRaises(CatalogError):
-            parse_catalog(yaml.safe_dump(data))
+    def test_models_and_queries_cannot_declare_materialized_or_produces_change_in_catalog(self):
+        for section, field, value in (
+            ("models", "produces_change", "append_only"),
+            ("models", "materialized", "view"),
+            ("queries", "produces_change", "append_only"),
+            ("queries", "materialized", "table"),
+        ):
+            data = {section: [entry("events", field, value)]}
+            with self.subTest(section=section, field=field), self.assertRaises(CatalogError):
+                parse_catalog(yaml.safe_dump(data))
 
     def test_fingerprint_records_only_constrained_changes(self):
         def identity(value=MISSING):
@@ -113,7 +122,8 @@ class ChangeContractTests(unittest.TestCase):
 
     def test_generated_contracts_compile(self):
         tables = []
-        models = []
+        raw_models = []
+        model_contracts = {}
         for name, value in (
             ("appended", "append_only"),
             ("scoped", {"scoped": ["site", "id"]}),
@@ -121,7 +131,8 @@ class ChangeContractTests(unittest.TestCase):
             ("unconstrained", "arbitrary"),
         ):
             tables.append(entry(name, "change", value))
-            models.append(entry(name, "produces_change", value))
+            raw_models.append({"name": name, "columns": COLUMNS})
+            model_contracts[name] = value
         for dtype in ("int4", "int8", "date", "timestamp", "timestamptz"):
             value = {"watermark": "mark"}
             required = COLUMNS + [
@@ -131,16 +142,39 @@ class ChangeContractTests(unittest.TestCase):
                 {"name": "mark", "data_type": dtype, "nullable": True}
             ]
             tables.append(entry(dtype, "change", value, required))
-            models.append(entry(dtype, "produces_change", value, nullable))
+            raw_models.append({"name": dtype, "columns": nullable})
+            model_contracts[dtype] = value
 
-        catalog = parse_catalog(
+        parsed = parse_catalog(
             yaml.safe_dump(
                 {
                     "sources": [{"name": "raw", "tables": tables}],
-                    "models": models,
+                    "models": raw_models,
                 }
             )
         )
+        # Attach model produces_change contracts as bind_workspace does from SQL headers.
+        from flame.catalog import ChangeInput
+        from pydantic import TypeAdapter
+
+        adapter = TypeAdapter(ChangeInput)
+        entries = list(parsed.sources)
+        for model in parsed.models:
+            contract = parse_change_contract(
+                adapter.validate_python(model_contracts[model.name]),
+                "produces_change",
+                model.columns,
+            )
+            entries.append(
+                CatalogEntry(
+                    *model.key,
+                    model.columns,
+                    role=Materialization.INCREMENTAL,
+                    logical_name=model.logical_name,
+                    change_contract=contract,
+                )
+            )
+        catalog = Catalog(tuple(entries))
         checks = """
 open FlameCore Catalog
 #check Catalog.ValidChange

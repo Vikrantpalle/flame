@@ -4,7 +4,13 @@ from pathlib import Path
 import yaml
 from support import CATALOG, FIXTURES, check_lean
 
-from flame.bright import bind_query, emit_lean, lower_query, parse_sql_text
+from flame.bright import (
+    bind_query,
+    emit_lean,
+    lower_query,
+    parse_sql_text,
+    relations_from_catalog,
+)
 from flame.bright.emit import emit_queries
 from flame.catalog import CatalogError, parse_catalog
 from flame.catalog_emit import emit_catalog_lean
@@ -93,7 +99,8 @@ class BrightLeanTests(unittest.TestCase):
                 }
             )
         )
-        previous = catalog.resolve_relation("app", "target")
+        tables = relations_from_catalog(catalog)
+        previous = tables[("app", "target")]
         parsed = parse_sql_text(
             "WITH candidates AS (SELECT m.id FROM app.upstream m JOIN app.target p "
             "ON m.id = p.id WHERE m.id > $1), selected AS (SELECT id FROM candidates) "
@@ -101,7 +108,7 @@ class BrightLeanTests(unittest.TestCase):
             Path("refresh.sql"),
         )
         tree = lower_query(
-            bind_query(parsed, catalog, parameters=previous.columns, previous=previous)
+            bind_query(parsed, tables, parameters=previous.columns, previous=previous)
         )
         self.assertEqual(
             [definition.name for definition in tree.definitions],
@@ -375,9 +382,10 @@ end KeyFixture
                 f"FROM {table} a ORDER BY a.id"
             ),
         ]
+        tables = relations_from_catalog(catalog)
         queries = [
             lower_query(
-                bind_query(parse_sql_text(sql, Path(f"query{i}.sql")), catalog)
+                bind_query(parse_sql_text(sql, Path(f"query{i}.sql")), tables)
             )
             for i, sql in enumerate(sql_queries)
         ]
@@ -448,9 +456,10 @@ end GeneratedSQL
 
     def check_sql_queries(self, sql_queries: list[str], fixture: str) -> None:
         catalog = parse_catalog(yaml.safe_dump(CATALOG))
+        tables = relations_from_catalog(catalog)
         queries = [
             lower_query(
-                bind_query(parse_sql_text(sql, Path(f"query{index}.sql")), catalog)
+                bind_query(parse_sql_text(sql, Path(f"query{index}.sql")), tables)
             )
             for index, sql in enumerate(sql_queries)
         ]

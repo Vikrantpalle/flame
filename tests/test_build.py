@@ -130,8 +130,12 @@ queries:
   - {schema: analytics, name: report, columns: *fields}
 """,
         )
-        write(self.root, "queries/base.sql", "-- model: analytics.base\nSELECT id FROM raw.events\n")
-        write(self.root, "queries/report.sql", "-- model: analytics.report\nSELECT id FROM analytics.base\n")
+        write(
+            self.root,
+            "queries/base.sql",
+            "/* ---\nmodel: analytics.base\nmaterialized: table\n--- */\nSELECT id FROM raw.events\n",
+        )
+        write(self.root, "queries/report.sql", "/* --- model: analytics.report --- */\nSELECT id FROM analytics.base\n")
 
         project = workspace(self.root)
         with self.assertRaisesRegex(ProjectError, "package not found"):
@@ -193,7 +197,11 @@ queries:
         )
 
         # Edit upstream SQL -> both upstream and downstream report as stale.
-        write(self.root, "queries/base.sql", "-- model: analytics.base\nSELECT id + 1 AS id FROM raw.events\n")
+        write(
+            self.root,
+            "queries/base.sql",
+            "/* ---\nmodel: analytics.base\nmaterialized: table\n--- */\nSELECT id + 1 AS id FROM raw.events\n",
+        )
         stale = {item.name: item.format_line() for item in package_status(workspace(self.root))}
         self.assertEqual(stale["analytics.base"], "analytics.base: verified (stale: query changed)")
         self.assertEqual(stale["analytics.report"], "analytics.report: verified (stale: upstream changed)")

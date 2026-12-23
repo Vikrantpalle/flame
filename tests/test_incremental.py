@@ -13,7 +13,9 @@ from flame.package import FlamePackage, ModelResource
 from flame.translate import bind_workspace, emit_lean
 from flame.verify import verify_project
 
-HEADER = "-- model: reporting.events\n"
+SQL_HEADER = "/* ---\nmodel: reporting.events\nmaterialized: table\nproduces_change: append_only\n--- */\n"
+SPEC_HEADER = "/* --- model: reporting.events --- */\n"
+LEAN_HEADER = "-- model: reporting.events\n"
 CATALOG = """
 sources:
   - name: sales
@@ -24,9 +26,9 @@ sources:
       - name: arrivals
         columns: *fields
 models:
-  - {schema: reporting, name: events, columns: *fields, produces_change: append_only}
+  - {schema: reporting, name: events, columns: *fields}
 """
-SPEC = (FIXTURES / "incremental_spec.lean").read_text(encoding="utf-8")
+SPEC = "SELECT NULL::int4 AS id\n"
 PROOF = (FIXTURES / "incremental_proof.lean").read_text(encoding="utf-8")
 
 
@@ -39,20 +41,23 @@ class IncrementalTests(unittest.TestCase):
             (self.root / folder).mkdir()
         self.write("flame.toml", 'name = "demo"\n')
         self.write("catalog.yaml", CATALOG)
-        self.write("queries/events.sql", HEADER + "SELECT id FROM sales.events")
-        self.write("specs/Events.lean", HEADER + SPEC)
-        self.write("proofs/Events.lean", HEADER + PROOF)
+        self.write("queries/events.sql", SQL_HEADER + "SELECT id FROM sales.events")
+        self.write("specs/events.sql", SPEC_HEADER + SPEC)
+        self.write("proofs/Events.lean", LEAN_HEADER + PROOF)
         configure_lake(self.root)
 
     def write(self, name, text):
         write(self.root, name, text)
 
-    def refresh(self, headers, select):
-        self.write("queries/events.incremental.sql", HEADER + headers + "\n" + select)
+    def refresh(self, incremental_yaml, select):
+        self.write(
+            "queries/events.incremental.sql",
+            f"/* ---\nmodel: reporting.events\n{incremental_yaml}\n--- */\n{select}\n",
+        )
 
     def test_refresh_proof_and_invalidation(self):
-        self.write("queries/events.sql", HEADER + "SELECT NULL::int4 AS id")
-        self.refresh("-- incremental: append", "SELECT NULL::int4 AS id WHERE false")
+        self.write("queries/events.sql", SQL_HEADER + "SELECT NULL::int4 AS id")
+        self.refresh("incremental:\n  strategy: append", "SELECT NULL::int4 AS id WHERE false")
         project = workspace(self.root)
         package_path, _ = build_package(project, selected=["reporting.events"])
         pkg = FlamePackage.open(package_path)
@@ -69,7 +74,7 @@ class IncrementalTests(unittest.TestCase):
         for action_name in ("full", "incremental"):
             with self.subTest(action=action_name):
                 self.assertTrue(parse_sql(pkg.model_sql("reporting.events", action_name)))
-        self.refresh("-- incremental: append", "SELECT id FROM reporting.events")
+        self.refresh("incremental:\n  strategy: append", "SELECT id FROM reporting.events")
         project = workspace(self.root)
         verification = verify_project(project, fail_on_error=False)
         entry = verification.models["reporting.events"]
@@ -83,23 +88,26 @@ class IncrementalTests(unittest.TestCase):
             verify_project(project, require_proofs=True)
 
     def test_keyed_writes(self):
-        (self.root / "specs/Events.lean").unlink()
+        (self.root / "specs/events.sql").unlink()
         self.write(
             "catalog.yaml",
             CATALOG.replace(
                 "{name: id, data_type: int4, nullable: true}",
                 "{name: site, data_type: int4, nullable: false}, {name: id, data_type: int4, nullable: true}, "
                 "{name: amount, data_type: int4, nullable: false}",
-            ).replace(", produces_change: append_only", ""),
+            ),
         )
-        self.write("queries/events.sql", HEADER + "SELECT * FROM sales.events")
+        self.write(
+            "queries/events.sql",
+            "/* ---\nmodel: reporting.events\nmaterialized: table\n--- */\nSELECT * FROM sales.events",
+        )
         for name, duplicate, repeated_target in [
             ("merge", "none", "some bag[updated, updated]"),
             ("delete+insert", "some bag[b, updated, updated]", "some bag[updated]"),
         ]:
             with self.subTest(strategy=name):
                 self.refresh(
-                    f"-- incremental: {name}\n-- incremental_keys: [site, id]",
+                    f"incremental:\n  strategy: {name}\n  keys: [site, id]",
                     "WITH stored AS (SELECT * FROM reporting.events) SELECT * FROM stored",
                 )
                 project = workspace(self.root)
@@ -148,12 +156,12 @@ example : (query bag[b, a]).Allows (fun _ => ∅) [b, a] :=
                 )
 
     def test_incremental_proof_without_a_spec(self):
-        (self.root / "specs/Events.lean").unlink()
-        self.write("queries/events.sql", HEADER + "SELECT NULL::int4 AS id")
-        self.refresh("-- incremental: append", "SELECT NULL::int4 AS id WHERE false")
+        (self.root / "specs/events.sql").unlink()
+        self.write("queries/events.sql", SQL_HEADER + "SELECT NULL::int4 AS id")
+        self.refresh("incremental:\n  strategy: append", "SELECT NULL::int4 AS id WHERE false")
         self.write(
             "proofs/Events.lean",
-            HEADER
+            LEAN_HEADER
             + PROOF.split("theorem correct", 1)[0]
             + """
 theorem correct : Goals.Reporting.Events.Goal := ⟨preserves, produces⟩
@@ -173,20 +181,21 @@ end Proofs.Reporting.Events
         )
 
     def test_scoped_output_goal_uses_batch_keys(self):
-        (self.root / "specs/Events.lean").unlink()
+        (self.root / "specs/events.sql").unlink()
         self.write(
             "catalog.yaml",
             CATALOG.replace(
-                "produces_change: append_only", "produces_change: {scoped: [id]}"
-            ).replace(
                 "{name: id, data_type: int4, nullable: true}",
                 "{name: site, data_type: int4, nullable: false}, "
                 "{name: id, data_type: int4, nullable: false}",
             ),
         )
-        self.write("queries/events.sql", HEADER + "SELECT 1 AS site, 1 AS id")
+        self.write(
+            "queries/events.sql",
+            "/* ---\nmodel: reporting.events\nmaterialized: table\nproduces_change: {scoped: [id]}\n--- */\nSELECT 1 AS site, 1 AS id",
+        )
         self.refresh(
-            "-- incremental: merge\n-- incremental_keys: [site]",
+            "incremental:\n  strategy: merge\n  keys: [site]",
             "SELECT 1 AS site, 2 AS id",
         )
         project = workspace(self.root)
@@ -221,27 +230,27 @@ example : ¬ Goals.Reporting.Events.ProducesChangeGoal := by
     def test_invalid_headers_and_schema(self):
         for header, sql, error in [
             (
-                "-- incremental: upsert",
+                "incremental:\n  strategy: upsert",
                 "SELECT id FROM sales.events",
                 "strategy: Input should be",
             ),
             (
-                "-- incremental: merge",
+                "incremental:\n  strategy: merge",
                 "SELECT id FROM sales.events",
-                "expected incremental_keys",
+                "expected keys",
             ),
             (
-                "-- incremental: append\n-- incremental_keys: [id]",
+                "incremental:\n  strategy: append\n  keys: [id]",
                 "SELECT id FROM sales.events",
                 "append",
             ),
             (
-                "-- incremental: merge\n-- incremental_keys: [missing]",
+                "incremental:\n  strategy: merge\n  keys: [missing]",
                 "SELECT id FROM sales.events",
                 "unknown incremental key",
             ),
             (
-                "-- incremental: append",
+                "incremental:\n  strategy: append",
                 "SELECT 1 AS other FROM sales.events",
                 "SQL output",
             ),
@@ -257,10 +266,9 @@ example : ¬ Goals.Reporting.Events.ProducesChangeGoal := by
         ):
             workspace(self.root)
         self.write(
-            "catalog.yaml",
-            CATALOG.replace(
-                "produces_change: append_only", "produces_change: arbitrary"
-            ),
+            "queries/events.sql",
+            SQL_HEADER.replace("produces_change: append_only", "produces_change: arbitrary")
+            + "SELECT id FROM sales.events",
         )
         self.assertFalse(workspace(self.root).incremental_queries)
 
@@ -268,23 +276,23 @@ example : ¬ Goals.Reporting.Events.ProducesChangeGoal := by
         self.write(
             "catalog.yaml",
             CATALOG.replace("change: append_only", "change: {scoped: [id]}")
-            + "  - {schema: reporting, name: batch, columns: *fields, produces_change: {scoped: [id]}}\n",
+            + "  - {schema: reporting, name: batch, columns: *fields}\n",
         )
         self.write(
             "queries/batch.sql",
-            "-- model: reporting.batch\nSELECT id FROM sales.arrivals",
+            "/* ---\nmodel: reporting.batch\nmaterialized: table\nproduces_change: {scoped: [id]}\n--- */\nSELECT id FROM sales.arrivals",
         )
         self.write(
             "queries/batch.incremental.sql",
-            "-- model: reporting.batch\n-- incremental: append\nSELECT id FROM sales.arrivals WHERE false",
+            "/* ---\nmodel: reporting.batch\nincremental:\n  strategy: append\n--- */\nSELECT id FROM sales.arrivals WHERE false",
         )
-        self.write("queries/events.sql", HEADER + "SELECT id FROM reporting.batch")
+        self.write("queries/events.sql", SQL_HEADER + "SELECT id FROM reporting.batch")
         self.write(
-            "specs/Batch.lean",
-            "-- model: reporting.batch\n" + SPEC.replace(".Events", ".Batch"),
+            "specs/batch.sql",
+            "/* --- model: reporting.batch --- */\n" + SPEC,
         )
         self.refresh(
-            "-- incremental: append",
+            "incremental:\n  strategy: append",
             "SELECT id FROM reporting.batch WHERE id > 1 "
             "UNION ALL SELECT id FROM reporting.events WHERE false",
         )

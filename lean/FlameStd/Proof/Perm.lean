@@ -1,8 +1,8 @@
-import FlameStd.Spec.Agg
+import FlameCore
 
 namespace FlameStd.Proof
 
-open FlameCore FlameStd
+open FlameCore
 
 /-! ### `PgNumeric` additive monoid laws (re-exported from `FlameCore`) -/
 

@@ -25,7 +25,7 @@ from .translate import (
     Workspace,
     bind_workspace,
     emit_lean,
-    local_import_hashes,
+    referenced_specs,
     select_models,
     upstream_closure,
 )
@@ -62,7 +62,7 @@ def model_schema_fingerprint(entry: CatalogEntry) -> str:
     return hash_json({
         "schema": entry.schema,
         "name": entry.name,
-        "role": entry.role if isinstance(entry.role, str) else entry.role.value,
+        "role": "query" if entry.is_query else "model",
         "columns": [
             [col.name, col.type.dtype.value, col.type.nullable]
             for col in entry.columns
@@ -74,8 +74,12 @@ def model_schema_fingerprint(entry: CatalogEntry) -> str:
     })
 
 
-def spec_fingerprint(root: Path, spec: Resource) -> str:
-    return hash_json({"files": {spec.relative_path: spec.checksum, **local_import_hashes(root, spec.path)}})
+def spec_fingerprint(workspace: Workspace, model: ModelId) -> str:
+    files = {
+        resource.relative_path: resource.checksum
+        for resource in referenced_specs(workspace, model)
+    }
+    return hash_json({"files": files})
 
 
 def _build_modules(workspace: Workspace, modules: Iterable[str]) -> subprocess.CompletedProcess[str]:
@@ -146,11 +150,9 @@ def verify_project(
     artifact_dir = workspace.config.artifact_dir
     check_paths = {m: artifacts.goal_paths.get(m, artifacts.query_paths[m]) for m in sorted(required_models)}
 
-    # Build specs, goals/queries, and proofs in one Lake invocation.
+    # Build goals/queries (which import generated Specs) and proofs in one Lake invocation.
     modules: list[str] = []
     for model in sorted(required_models):
-        if model in workspace.specs:
-            modules.append(workspace.specs[model].module)
         modules.append(module_for_path(artifact_dir, check_paths[model]))
         if model in artifacts.goal_paths and model in workspace.proofs:
             modules.append(workspace.proofs[model].module)
@@ -162,12 +164,12 @@ def verify_project(
     failures: list[str] = []
     spec_errors: dict[ModelId, str] = {}
     if not built_modules:
-        # Compile specs first so spec errors are reported clearly before goal/proof errors.
+        # Compile generated specs first so spec errors are reported clearly before goal/proof errors.
         for model in sorted(required_models):
-            spec = workspace.specs.get(model)
-            if spec is not None:
+            spec_path = artifacts.spec_paths.get(model)
+            if spec_path is not None:
                 try:
-                    _check_module(workspace, spec.module)
+                    _check_module(workspace, module_for_path(artifact_dir, spec_path))
                 except ProjectError as error:
                     spec_errors[model] = str(error)
                     failures.append(str(error))
@@ -228,9 +230,9 @@ def verify_project(
         statuses[model] = status
         results[str(model)] = ModelVerification(
             query_hash=query.checksum,
-            schema_fingerprint=model_schema_fingerprint(workspace.models[model]),
+            schema_fingerprint=model_schema_fingerprint(bound.models[model]),
             incremental_hash=incremental.checksum if incremental else None,
-            spec_hash=spec_fingerprint(workspace.config.root, spec) if spec else None,
+            spec_hash=spec_fingerprint(workspace, model) if spec else None,
             proof_hash=proof.checksum if proof else None,
             status=status,
             diagnostic=diagnostic,

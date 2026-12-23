@@ -25,8 +25,6 @@ private theorem preserves : Goals.Reporting.Events.IncrementalGoal := by
 private theorem produces : Goals.Reporting.Events.ProducesChangeGoal :=
   IncrementalStrategy.append_produces_appendOnly _ _ _ _
 
-theorem correct : Goals.Reporting.Events.Goal := by
-  refine ⟨⟨rfl, ?_⟩, preserves, produces⟩
-  intro db _ rows hrows
-  exact (full_exact db (Bag.ofList rows)).mp ⟨rows, hrows, rfl⟩
+theorem correct : Goals.Reporting.Events.Goal :=
+  ⟨QueryResult.refinesUnder_refl _ _ _, preserves, produces⟩
 end Proofs.Reporting.Events

@@ -265,10 +265,6 @@ def sha256_bytes(contents: bytes) -> str:
     return "sha256:" + hashlib.sha256(contents).hexdigest()
 
 
-def file_hash(path: Path) -> str:
-    return sha256_bytes(path.read_bytes())
-
-
 def hash_json(value: object) -> str:
     payload = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return sha256_bytes(payload.encode("utf-8"))

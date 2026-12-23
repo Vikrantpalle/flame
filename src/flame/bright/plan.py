@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from flame.catalog import CatalogEntry, Column, ColumnType
+from flame.catalog import Column, ColumnType
 
+from .block import Relation
 from .expressions import Aggregate, Expr, SortKey
 
 
@@ -175,6 +176,6 @@ class NamedPlan:
 class LoweredQuery:
     columns: tuple[Column, ...]
     parameters: tuple[Column, ...]
-    inputs: tuple[CatalogEntry, ...]
+    inputs: tuple[Relation, ...]
     result: Ordered | Unordered | ResultSlice
     definitions: tuple[NamedPlan, ...]

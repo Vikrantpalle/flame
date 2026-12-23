@@ -1,9 +1,9 @@
-import FlameStd.Spec.Relation
+import FlameCore
 import FlameStd.Proof.Perm
 
 namespace FlameStd.Proof
 
-open FlameCore FlameStd
+open FlameCore
 
 /-! ### `UniqueKey` and `PrimaryKey` lemmas -/
 
@@ -53,64 +53,5 @@ theorem uniqueKey_filter_eq_empty_or_singleton [BEq β] [LawfulBEq β]
     cases rest with
     | nil => exact Or.inr ⟨r, hxs⟩
     | cons _ _ => simp at hle
-
-private theorem filterMap_ite_length (xs : Bag α) (p : α → Bool) (f : α → β) :
-    (xs.filterMap fun x => if p x then some (f x) else none).length =
-      (xs.filter p).length := by
-  induction xs using Bag.induction with
-  | empty => rfl
-  | cons x xs ih =>
-    cases hp : p x <;> simp [Bag.filterMap_cons, Bag.filter_cons, hp, ih]
-
-theorem uniqueKey_innerJoin_length_le [BEq κ] [LawfulBEq κ]
-    (left : NamedTable s₁ n₁) (right : NamedTable s₂ n₂)
-    (lk : NamedRow s₁ n₁ → κ) (rk : NamedRow s₂ n₂ → κ)
-    (huniq : UniqueKey right (fun r => some (rk r))) :
-    (FlameStd.innerJoin left right lk rk).length ≤ left.length := by
-  induction left using Bag.induction with
-  | empty => simp [FlameStd.innerJoin]
-  | cons l ls ih =>
-    have hstep : (right.filterMap fun r => if rk r == lk l then some (l.append r) else none).length ≤ 1 := by
-      rw [filterMap_ite_length]
-      have hfilt := uniqueKey_filter huniq (lk l)
-      have heq : Bag.filter (fun r => rk r == lk l) right =
-          Bag.filter (fun r => some (rk r) == some (lk l)) right := by
-        congr 1
-      rw [heq]
-      exact hfilt
-    simp only [FlameStd.innerJoin, Bag.flatMap_cons, Bag.length_add, Bag.length_cons] at ih ⊢
-    omega
-
-theorem uniqueKey_leftJoin_length [BEq κ] [LawfulBEq κ]
-    (left : NamedTable s₁ n₁) (right : NamedTable s₂ n₂)
-    (lk : NamedRow s₁ n₁ → κ) (rk : NamedRow s₂ n₂ → κ)
-    (huniq : UniqueKey right (fun r => some (rk r))) :
-    (FlameStd.leftJoin left right lk rk).length = left.length := by
-  induction left using Bag.induction with
-  | empty => simp [FlameStd.leftJoin]
-  | cons l ls ih =>
-    have hfilt : (Bag.filter (fun r => rk r == lk l) right).length ≤ 1 := by
-      have h1 := uniqueKey_filter huniq (lk l)
-      have heq : Bag.filter (fun r => rk r == lk l) right =
-          Bag.filter (fun r => some (rk r) == some (lk l)) right := by
-        congr 1
-      rw [heq]
-      exact h1
-    have hstep :
-        (let hits := right.filter (fun r => rk r == lk l)
-         if hits.isEmpty then Bag.singleton (l.append (NamedRow.nulls s₂ n₂))
-         else hits.map fun r => l.append r.asNullable).length = 1 := by
-      dsimp only [NamedTable.filter]
-      obtain ⟨xs, hxs⟩ := Bag.exists_rep (Bag.filter (fun r => rk r == lk l) right)
-      rw [hxs] at hfilt ⊢
-      cases xs with
-      | nil => simp
-      | cons r rest =>
-        cases rest with
-        | nil => simp
-        | cons _ _ => simp at hfilt
-    simp only [FlameStd.leftJoin, Bag.flatMap_cons, Bag.length_add, Bag.length_cons] at ih ⊢
-    rw [hstep, ih]
-    omega
 
 end FlameStd.Proof

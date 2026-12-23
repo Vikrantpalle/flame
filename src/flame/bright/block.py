@@ -10,9 +10,23 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from flame.catalog import BOOL, CatalogEntry, Column, ColumnType, SqlType
+from flame.catalog import BOOL, Column, ColumnType, SqlType
 
 from .expressions import Aggregate, Expr, SortKey
+
+
+@dataclass(frozen=True)
+class Relation:
+    """A table or upstream model relation visible to Bright's binder."""
+
+    schema: str
+    name: str
+    columns: tuple[Column, ...]
+    is_source: bool = True
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return self.schema, self.name
 
 
 @dataclass(frozen=True)
@@ -151,14 +165,14 @@ WindowCall = RankWindow | AggWindow
 
 @dataclass(frozen=True)
 class RelationRef:
-    """A catalog source table or model referenced in FROM."""
+    """A source table or upstream model referenced in FROM."""
 
-    entry: CatalogEntry
+    relation: Relation
     source_id: int
 
     @property
     def columns(self) -> tuple[Column, ...]:
-        return self.entry.columns
+        return self.relation.columns
 
 
 @dataclass(frozen=True)
@@ -291,8 +305,8 @@ class Query:
         return self.body.sliced
 
 
-def _collect_relations(query: Query, *, only: Literal["sources", "models"]) -> tuple[CatalogEntry, ...]:
-    entries: dict[tuple[str, str], CatalogEntry] = {}
+def _collect_relations(query: Query, *, only: Literal["sources", "models"]) -> tuple[Relation, ...]:
+    relations: dict[tuple[str, str], Relation] = {}
     visited_ctes: set[int] = set()
 
     def visit_query(q: Query, ctes: dict[int, CteDef]) -> None:
@@ -313,9 +327,8 @@ def _collect_relations(query: Query, *, only: Literal["sources", "models"]) -> t
 
     def visit_from(item: FromItem, ctes: dict[int, CteDef]) -> None:
         if isinstance(item, RelationRef):
-            is_source = item.entry.role == "source"
-            if (only == "sources") == is_source:
-                entries[item.entry.key] = item.entry
+            if (only == "sources") == item.relation.is_source:
+                relations[item.relation.key] = item.relation
         elif isinstance(item, CteRef):
             if item.cte_id not in visited_ctes and item.cte_id in ctes:
                 visited_ctes.add(item.cte_id)
@@ -329,14 +342,14 @@ def _collect_relations(query: Query, *, only: Literal["sources", "models"]) -> t
             visit_from(item.child, ctes)
 
     visit_query(query, {})
-    return tuple(entries.values())
+    return tuple(relations.values())
 
 
-def relation_inputs(query: Query) -> tuple[CatalogEntry, ...]:
-    """Return referenced non-source catalog relations in first-use order."""
+def relation_inputs(query: Query) -> tuple[Relation, ...]:
+    """Return referenced non-source relations in first-use order."""
     return _collect_relations(query, only="models")
 
 
-def source_inputs(query: Query) -> tuple[CatalogEntry, ...]:
+def source_inputs(query: Query) -> tuple[Relation, ...]:
     """Return referenced physical source tables in first-use order."""
     return _collect_relations(query, only="sources")

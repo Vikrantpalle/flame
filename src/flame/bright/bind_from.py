@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from pglast import ast, enums
 
-from flame.catalog import BOOL, CatalogError, Column, ColumnType, SqlType
+from flame.catalog import BOOL, Column, ColumnType, SqlType
 
 from . import block
 from .bind_expr import (
@@ -46,18 +46,15 @@ def bind_from(
         if node.schemaname:
             qualifier = (node.schemaname, node.relname)
             target = context.previous
-            if target is not None and qualifier == (target.schema, target.name):
+            if target is not None and qualifier == target.key:
                 columns = target.columns
                 item = block.PreviousRef(columns, source_id)
             else:
-                try:
-                    relation = context.catalog.resolve_relation(*qualifier)
-                except CatalogError as error:
-                    reject(str(error), node)
+                relation = context.tables.get(qualifier)
+                if relation is None:
+                    reject(f"unknown relation {'.'.join(qualifier)!r}", node)
                 columns = relation.columns
                 item = block.RelationRef(relation, source_id)
-                if context.sql_bindings is not None and relation.role != "source":
-                    context.sql_bindings.relations.append((node, relation))
         else:
             cte = cte_env.lookup(node.relname)
             if cte is None:
@@ -72,8 +69,6 @@ def bind_from(
                 reject("FROM column alias lists are unsupported", node)
             qualifier = (node.alias.aliasname,)
         source = ColumnSource(source_id, qualifier, columns)
-        if context.sql_bindings is not None:
-            context.range_vars[source_id] = node
         return item, (source,)
 
     if isinstance(node, ast.RangeSubselect):
@@ -145,8 +140,8 @@ def bind_join(
     right_scope = ColumnScope(right_sources, context, cte_env, bind_select)
     for name in using:
         reference = ast.ColumnRef(fields=(ast.String(sval=name),))
-        a = resolve_column(reference, left_scope, record=False).col
-        b = resolve_column(reference, right_scope, record=False).col
+        a = resolve_column(reference, left_scope).col
+        b = resolve_column(reference, right_scope).col
         condition = equal_values(a, b, node)
         predicate = (
             bool_binary(Operator.AND, predicate, condition) if pairs else condition

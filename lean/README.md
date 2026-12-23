@@ -35,22 +35,21 @@ of outputs a query is allowed to produce on a given database (`Plan.Allows` and
 - **Shared intermediate results**: a materialized subquery or CTE picks one
   allowed result bag and reuses that same choice everywhere it is referenced.
 
-### Independent specifications
+### Query refinement
 
-A `ResultSpec` states which outputs are valid directly from business
-requirements and the database schema, without referencing the SQL query.
-Correctness is refinement (`Satisfies`): the output column names must match,
-and every output the query can produce must be accepted by the specification.
-When one query depends on another, the upstream query links in as a table
-(`asRelation`).
+Specifications are SQL queries over physical source tables, translated to
+`QueryResult` values just like implementations. Correctness is refinement
+(`QueryResult.Refines` and `QueryResult.RefinesUnder`): the output column names
+must match, and every output the implementation can produce must be allowed by
+the specification. When one query depends on another, the upstream query links
+in as a table (`asRelation`).
 
 ### Database assumptions
 
 Proofs don't have to hold for every possible table state. Assumptions about the
-input database — like primary or unique keys (`PrimaryKey`, `UniqueKey`) or
-custom business rules — can be encoded through the specification
-(`ResultSpec.assumptions`) or passed into verification (`SatisfiesUnder`,
-`Transition`), and are enforced when proving.
+input database — like primary or unique keys (`PrimaryKey`, `UniqueKey`) and
+linked upstream relations (`asRelation`) — are passed into verification
+(`RefinesUnder`, `Transition`) and are available when proving.
 
 ### Incremental refresh verification
 
@@ -65,6 +64,7 @@ updated database. Models can also prove how their own output changes
 ## Layout
 
 - `FlameCore/Model/` — typed schemas, rows, bags, expressions, relational plans, and query result semantics.
-- `FlameCore/Spec.lean` — independent query specifications (`ResultSpec`) and refinement (`Satisfies`, `SatisfiesUnder`).
+- `FlameCore/Spec.lean` — relation linking (`asRelation`) and query refinement (`Refines`, `RefinesUnder`).
 - `FlameCore/Incremental.lean` — refresh strategies, change contracts, transitions, and incremental preservation.
 - `FlameCore/Proof/` — reusable lemmas for proofs over expressions, plans, results, and incremental updates.
+- `FlameStd/Proof/` — higher-level proof helpers (`PlanHasBag`, keys, permutations).

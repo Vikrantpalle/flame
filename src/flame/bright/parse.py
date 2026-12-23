@@ -1,13 +1,11 @@
 """Read SQL into the raw PostgreSQL syntax tree."""
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from pglast import ast, parse_sql
 from pglast.parser import ParseError
-
-from flame.catalog import CatalogEntry
 
 from .errors import TranslationError
 
@@ -16,12 +14,6 @@ from .errors import TranslationError
 class ParsedQuery:
     path: Path
     statement: ast.SelectStmt
-
-
-@dataclass
-class SqlBindings:
-    relations: list[tuple[ast.RangeVar, CatalogEntry]] = field(default_factory=list)
-    qualifiers: list[tuple[ast.ColumnRef, ast.RangeVar]] = field(default_factory=list)
 
 
 def parse_sql_file(path: Path) -> ParsedQuery:

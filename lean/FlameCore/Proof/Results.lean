@@ -91,31 +91,37 @@ theorem QueryResult.exists_allowed (db : DatabaseInstance c) (q : QueryResult c 
     obtain ⟨sorted, hi, hs⟩ := sorted_witness db p keys b hr
     exact ⟨_, sorted, hi, hs, rfl⟩
 
-/-- Apply an upstream correctness theorem to a particular database and output. -/
-theorem QueryResult.Satisfies.allows {query : QueryResult c s} {spec : ResultSpec c s}
-    (h : query.Satisfies names spec) (db : DatabaseInstance c) (rows : List (Row s))
-    (hs : spec.AssumptionsHold db := by trivial) :
-    query.Allows db rows → spec.allows db rows :=
-  ResultSpec.onDatabase_apply (h.2 db) hs rows
+theorem QueryResult.refines_refl (query : QueryResult c s) (names : List String) :
+    query.Refines names query names :=
+  ⟨rfl, fun _ _ hr => hr⟩
 
-theorem QueryResult.Satisfies.asRelation_of_allows {query : QueryResult c s} {spec : ResultSpec c s}
-    (h : query.Satisfies names spec) (db : DatabaseInstance c)
-    {rows : List (Row s)} (hr : query.Allows db rows)
-    (hs : spec.AssumptionsHold db := by trivial) :
-    spec.asRelation.allows db rows :=
-  ⟨rows, h.allows db _ hs hr, rfl⟩
+theorem QueryResult.refinesUnder_refl (query : QueryResult c s) (names : List String)
+    (valid : DatabaseInstance c → Prop) :
+    query.RefinesUnder names query names valid :=
+  ⟨rfl, fun _ _ _ hr => hr⟩
 
-theorem QueryResult.SatisfiesUnder.allows {query : QueryResult c s} {spec : ResultSpec c s}
-    (h : query.SatisfiesUnder names spec valid) (db : DatabaseInstance c) (hv : valid db)
-    (rows : List (Row s)) (hs : spec.AssumptionsHold db := by trivial) :
-    query.Allows db rows → spec.allows db rows :=
-  ResultSpec.onDatabase_apply (h.2 db hv) hs rows
+/-- Apply an upstream refinement theorem to a particular database and output. -/
+theorem QueryResult.Refines.allows {impl spec : QueryResult c s}
+    (h : impl.Refines implNames spec specNames) (db : DatabaseInstance c) (rows : List (Row s)) :
+    impl.Allows db rows → spec.Allows db rows :=
+  h.2 db rows
 
-theorem QueryResult.SatisfiesUnder.asRelation_of_allows {query : QueryResult c s} {spec : ResultSpec c s}
-    (h : query.SatisfiesUnder names spec valid) (db : DatabaseInstance c) (hv : valid db)
-    {rows : List (Row s)} (hr : query.Allows db rows)
-    (hs : spec.AssumptionsHold db := by trivial) :
-    spec.asRelation.allows db rows :=
-  ⟨rows, h.allows db hv _ hs hr, rfl⟩
+theorem QueryResult.Refines.asRelation_of_allows {impl spec : QueryResult c s}
+    (h : impl.Refines implNames spec specNames) (db : DatabaseInstance c)
+    {rows : List (Row s)} (hr : impl.Allows db rows) :
+    spec.asRelation db (Bag.ofList rows) :=
+  ⟨rows, h.allows db rows hr, rfl⟩
+
+theorem QueryResult.RefinesUnder.allows {impl spec : QueryResult c s}
+    (h : impl.RefinesUnder implNames spec specNames valid) (db : DatabaseInstance c)
+    (hv : valid db) (rows : List (Row s)) :
+    impl.Allows db rows → spec.Allows db rows :=
+  h.2 db hv rows
+
+theorem QueryResult.RefinesUnder.asRelation_of_allows {impl spec : QueryResult c s}
+    (h : impl.RefinesUnder implNames spec specNames valid) (db : DatabaseInstance c)
+    (hv : valid db) {rows : List (Row s)} (hr : impl.Allows db rows) :
+    spec.asRelation db (Bag.ofList rows) :=
+  ⟨rows, h.allows db hv rows hr, rfl⟩
 
 end FlameCore

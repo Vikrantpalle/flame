@@ -35,12 +35,18 @@ class VerificationTests(unittest.TestCase):
         self.query("upstream", "SELECT 1 AS id")
         self.query("report", "SELECT id FROM analytics.upstream")
         for model in ("upstream", "report"):
-            spec = (FIXTURES / f"{model}_spec.lean").read_text(encoding="utf-8")
-            write(self.root, f"specs/{model.title()}.lean", spec)
+            write(
+                self.root,
+                f"specs/{model}.sql",
+                f"/* --- model: analytics.{model} --- */\nSELECT 1 AS id\n",
+            )
 
     def query(self, name: str, sql: str) -> Path:
+        extra = "\nmaterialized: table" if name == "upstream" else ""
         return write(
-            self.root, f"queries/{name}.sql", f"-- model: analytics.{name}\n{sql}\n"
+            self.root,
+            f"queries/{name}.sql",
+            f"/* ---\nmodel: analytics.{name}{extra}\n--- */\n{sql}\n",
         )
 
     def install_proofs(self):
