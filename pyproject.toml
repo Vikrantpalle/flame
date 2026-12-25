@@ -5,7 +5,7 @@ build-backend = "uv_build"
 [project]
 name = "flame"
 version = "0.1.0"
-description = "Lean-checked specifications and proofs for SQL"
+description = "Framework and toolchain for formally verified, agent-managed databases"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

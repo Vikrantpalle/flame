@@ -20,8 +20,8 @@ Parses the SQL into an AST using `pglast`.
 
 ### Bind
 
-Resolves the tables, columns, CTEs, and types in the AST against the catalog and
-converts it into Bright's own typed AST.
+Resolves the tables, columns, CTEs, and types in the AST against the supplied
+table relations and converts it into Bright's own typed AST.
 
 ### Lower
 

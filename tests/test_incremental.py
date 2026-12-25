@@ -13,7 +13,7 @@ from flame.package import FlamePackage, ModelResource
 from flame.translate import bind_workspace, emit_lean
 from flame.verify import verify_project
 
-SQL_HEADER = "/* ---\nmodel: reporting.events\nmaterialized: table\nproduces_change: append_only\n--- */\n"
+SQL_HEADER = "/* ---\nmodel: reporting.events\nmaterialized: table\n--- */\n"
 SPEC_HEADER = "/* --- model: reporting.events --- */\n"
 LEAN_HEADER = "-- model: reporting.events\n"
 CATALOG = """
@@ -57,7 +57,10 @@ class IncrementalTests(unittest.TestCase):
 
     def test_refresh_proof_and_invalidation(self):
         self.write("queries/events.sql", SQL_HEADER + "SELECT NULL::int4 AS id")
-        self.refresh("incremental:\n  strategy: append", "SELECT NULL::int4 AS id WHERE false")
+        self.refresh(
+            "incremental:\n  strategy: append\nproduces_change: append_only",
+            "SELECT NULL::int4 AS id WHERE false",
+        )
         project = workspace(self.root)
         package_path, _ = build_package(project, selected=["reporting.events"])
         pkg = FlamePackage.open(package_path)
@@ -91,7 +94,7 @@ class IncrementalTests(unittest.TestCase):
         (self.root / "specs/events.sql").unlink()
         self.write(
             "catalog.yaml",
-            CATALOG.replace(
+            CATALOG.split("models:", 1)[0].replace(
                 "{name: id, data_type: int4, nullable: true}",
                 "{name: site, data_type: int4, nullable: false}, {name: id, data_type: int4, nullable: true}, "
                 "{name: amount, data_type: int4, nullable: false}",
@@ -157,8 +160,12 @@ example : (query bag[b, a]).Allows (fun _ => ∅) [b, a] :=
 
     def test_incremental_proof_without_a_spec(self):
         (self.root / "specs/events.sql").unlink()
+        self.write("catalog.yaml", CATALOG.split("models:", 1)[0])
         self.write("queries/events.sql", SQL_HEADER + "SELECT NULL::int4 AS id")
-        self.refresh("incremental:\n  strategy: append", "SELECT NULL::int4 AS id WHERE false")
+        self.refresh(
+            "incremental:\n  strategy: append\nproduces_change: append_only",
+            "SELECT NULL::int4 AS id WHERE false",
+        )
         self.write(
             "proofs/Events.lean",
             LEAN_HEADER
@@ -184,7 +191,7 @@ end Proofs.Reporting.Events
         (self.root / "specs/events.sql").unlink()
         self.write(
             "catalog.yaml",
-            CATALOG.replace(
+            CATALOG.split("models:", 1)[0].replace(
                 "{name: id, data_type: int4, nullable: true}",
                 "{name: site, data_type: int4, nullable: false}, "
                 "{name: id, data_type: int4, nullable: false}",
@@ -192,10 +199,10 @@ end Proofs.Reporting.Events
         )
         self.write(
             "queries/events.sql",
-            "/* ---\nmodel: reporting.events\nmaterialized: table\nproduces_change: {scoped: [id]}\n--- */\nSELECT 1 AS site, 1 AS id",
+            "/* ---\nmodel: reporting.events\nmaterialized: table\n--- */\nSELECT 1 AS site, 1 AS id",
         )
         self.refresh(
-            "incremental:\n  strategy: merge\n  keys: [site]",
+            "incremental:\n  strategy: merge\n  keys: [site]\nproduces_change: {scoped: [id]}",
             "SELECT 1 AS site, 2 AS id",
         )
         project = workspace(self.root)
@@ -261,15 +268,17 @@ example : ¬ Goals.Reporting.Events.ProducesChangeGoal := by
                     bind_workspace(workspace(self.root))
 
     def test_output_contract_requires_refresh(self):
-        with self.assertRaisesRegex(
-            ProjectError, "reporting.events: produces_change requires a refresh query"
-        ):
-            workspace(self.root)
         self.write(
             "queries/events.sql",
-            SQL_HEADER.replace("produces_change: append_only", "produces_change: arbitrary")
-            + "SELECT id FROM sales.events",
+            "/* ---\nmodel: reporting.events\nmaterialized: table\nproduces_change: append_only\n--- */\n"
+            "SELECT id FROM sales.events",
         )
+        with self.assertRaisesRegex(
+            ProjectError,
+            "produces_change can only be declared on an incremental refresh file",
+        ):
+            workspace(self.root)
+        self.write("queries/events.sql", SQL_HEADER + "SELECT id FROM sales.events")
         self.assertFalse(workspace(self.root).incremental_queries)
 
     def test_incremental_tracks_linked_model_contract(self):
@@ -280,11 +289,11 @@ example : ¬ Goals.Reporting.Events.ProducesChangeGoal := by
         )
         self.write(
             "queries/batch.sql",
-            "/* ---\nmodel: reporting.batch\nmaterialized: table\nproduces_change: {scoped: [id]}\n--- */\nSELECT id FROM sales.arrivals",
+            "/* ---\nmodel: reporting.batch\nmaterialized: table\n--- */\nSELECT id FROM sales.arrivals",
         )
         self.write(
             "queries/batch.incremental.sql",
-            "/* ---\nmodel: reporting.batch\nincremental:\n  strategy: append\n--- */\nSELECT id FROM sales.arrivals WHERE false",
+            "/* ---\nmodel: reporting.batch\nincremental:\n  strategy: append\nproduces_change: {scoped: [id]}\n--- */\nSELECT id FROM sales.arrivals WHERE false",
         )
         self.write("queries/events.sql", SQL_HEADER + "SELECT id FROM reporting.batch")
         self.write(

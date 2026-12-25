@@ -54,6 +54,11 @@ models:
             )
             write(
                 root,
+                "specs/unrelated.sql",
+                "/* --- model: analytics.unrelated --- */\nSELECT 0 AS id\n",
+            )
+            write(
+                root,
                 "proofs/Mart.lean",
                 (FIXTURES / "mart_proof.lean").read_text(encoding="utf-8"),
             )

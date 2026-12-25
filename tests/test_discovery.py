@@ -409,6 +409,20 @@ models:
             root = Path(directory)
             self.make_project(root)
             (root / "specs/active_orders.sql").unlink()
+            with self.assertRaisesRegex(ProjectError, "catalog model analytics.active_orders has no spec"):
+                workspace(root)
+
+            # Remove active_orders from catalog.yaml so it is an undeclared intermediate (no spec required).
+            (root / "queries/catalog.yaml").write_text(
+                """
+models:
+  - name: paid_orders
+    schema: analytics
+    columns:
+      - {name: id, data_type: int4, nullable: false}
+""",
+                encoding="utf-8",
+            )
             write(
                 root,
                 "specs/base_orders.sql",

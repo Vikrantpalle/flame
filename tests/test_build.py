@@ -21,7 +21,7 @@ from flame.package import (
     QueryResource,
     write_package,
 )
-from flame.verify import model_schema_fingerprint, sources_fingerprint
+from flame.verify import model_schema_fingerprint, sources_fingerprint, spec_fingerprint
 
 
 def _dummy_manifest(rel_path: str, sql: str) -> PackageManifest:
@@ -136,6 +136,8 @@ queries:
             "/* ---\nmodel: analytics.base\nmaterialized: table\n--- */\nSELECT id FROM raw.events\n",
         )
         write(self.root, "queries/report.sql", "/* --- model: analytics.report --- */\nSELECT id FROM analytics.base\n")
+        write(self.root, "specs/base.sql", "/* --- model: analytics.base --- */\nSELECT id FROM raw.events\n")
+        write(self.root, "specs/report.sql", "/* --- model: analytics.report --- */\nSELECT id FROM raw.events\n")
 
         project = workspace(self.root)
         with self.assertRaisesRegex(ProjectError, "package not found"):
@@ -157,6 +159,7 @@ queries:
                         schema_fingerprint=model_schema_fingerprint(project.models[base_id]),
                         proof_status="verified",
                         query_hash=project.queries[base_id].checksum,
+                        spec_hash=spec_fingerprint(project, base_id),
                     ),
                     full=PackageFile(
                         path="models/analytics/base/full.sql",
@@ -169,6 +172,7 @@ queries:
                         schema_fingerprint=model_schema_fingerprint(project.models[report_id]),
                         proof_status="verified",
                         query_hash=project.queries[report_id].checksum,
+                        spec_hash=spec_fingerprint(project, report_id),
                     ),
                     query=PackageFile(
                         path="queries/analytics/report.sql",

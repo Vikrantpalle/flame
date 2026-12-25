@@ -41,12 +41,12 @@ def scopedBy (key : α → Option β) (changed : β → Bool) (before after : Ba
   let keep (r : α) : Bool := (key r).elim true (fun k => !changed k)
   before.filter keep = after.filter keep
 
-/-- Unconstrained mutation contract (forces downstream consumers to full-refresh). -/
+/-- Arbitrary changes give downstream models no guarantee about which rows changed. -/
 def arbitrary (_ _ : Bag α) : Prop := True
 
 end ChangeContract
 
-/-- An incremental query preserves a full-refresh query across valid database changes.
+/-- An incremental update produces a result allowed by a full rebuild after each valid change.
     When it reads linked models, `fullAfter` closes over the after-snapshot inputs. -/
 def QueryResult.Preserves (fullQuery : QueryResult c s)
     (validBefore : DatabaseInstance c → Prop)

@@ -186,7 +186,7 @@ def catalog(
     _write_source(emit_catalog_lean(merged, module=module), output)
 
 
-@cli.command(help="translate PostgreSQL files to Lean with Bright")
+@cli.command(help="translate SQL files to Lean with Bright")
 @click.option("--project-dir", type=_PATH, help=_PROJECT_DIR_HELP)
 @click.option("--output", "-o", type=_PATH)
 @click.option(

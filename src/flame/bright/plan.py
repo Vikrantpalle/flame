@@ -59,7 +59,7 @@ class ModelRows:
 
 @dataclass(frozen=True)
 class PreviousRows:
-    """Rows in the target before the incremental refresh."""
+    """Rows in the target before the incremental update."""
 
 
 @dataclass(frozen=True)

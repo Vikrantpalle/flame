@@ -34,7 +34,7 @@ depending on Flame's Lean core (`FlameCore`).
 flame.toml        project settings
 catalog.yaml      source tables and pinned model/query contracts
 queries/          implementation SQL, one SELECT per file
-specs/            SQL specs over sources (mirror DAG)
+specs/            SQL specs over sources
 proofs/           Lean proofs, one per verified model
 .flame/           generated Lean modules (not committed)
 target/           built .flm packages (not committed)

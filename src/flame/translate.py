@@ -229,6 +229,10 @@ def _discover_resources(
                 raise ProjectError(
                     f"{relative}: specs only accept 'model' in their header"
                 )
+            if produces_change is not None and incremental is None:
+                raise ProjectError(
+                    f"{relative}: produces_change can only be declared on an incremental refresh file"
+                )
         else:
             model = parse_model_header(contents, relative)
             assert model is not None
@@ -309,6 +313,10 @@ def discover_workspace(config: ProjectConfig) -> Workspace:
     if missing_sql:
         raise ProjectError(f"catalog model {min(missing_sql)} has no SQL query")
 
+    missing_specs = set(models) - set(specs)
+    if missing_specs:
+        raise ProjectError(f"catalog model {min(missing_specs)} has no spec")
+
     orphan_proofs = set(proofs) - set(queries)
     if orphan_proofs:
         model = min(orphan_proofs)
@@ -335,10 +343,6 @@ def discover_workspace(config: ProjectConfig) -> Workspace:
                 raise ProjectError(
                     f"{inc_resource.relative_path}: query endpoint {model} cannot have an incremental refresh query"
                 )
-            if resource.produces_change is not None:
-                raise ProjectError(
-                    f"{resource.relative_path}: query endpoint {model} cannot declare produces_change"
-                )
         else:
             if resource.materialized is None and inc_resource is None:
                 raise ProjectError(
@@ -350,12 +354,6 @@ def discover_workspace(config: ProjectConfig) -> Workspace:
                 and inc_resource is None
             ):
                 raise ProjectError(f"{model}: incremental materialization requires a refresh query")
-            if (
-                resource.produces_change is not None
-                and resource.produces_change != "arbitrary"
-                and inc_resource is None
-            ):
-                raise ProjectError(f"{model}: produces_change requires a refresh query")
 
     return Workspace(
         config=config,
@@ -520,25 +518,8 @@ def bind_workspace(workspace: Workspace) -> BoundProject:
         if declaration is not None and declaration.is_query:
             bound_models[model] = declaration
             continue
-        if (
-            inc_res is not None
-            and inc_res.produces_change is not None
-            and full_res.produces_change is not None
-            and inc_res.produces_change != full_res.produces_change
-        ):
-            raise ProjectError(
-                f"{inc_res.relative_path}: conflicting produces_change for {model}"
-            )
-        raw_change = (
-            inc_res.produces_change
-            if (inc_res is not None and inc_res.produces_change is not None)
-            else full_res.produces_change
-        )
-        change_origin = (
-            inc_res.relative_path
-            if (inc_res is not None and inc_res.produces_change is not None)
-            else full_res.relative_path
-        )
+        raw_change = inc_res.produces_change if inc_res is not None else None
+        change_origin = inc_res.relative_path if inc_res is not None else full_res.relative_path
         try:
             header_contract = parse_change_contract(raw_change, "produces_change", columns)
         except CatalogError as error:
