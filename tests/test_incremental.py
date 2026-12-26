@@ -13,7 +13,8 @@ from flame.package import FlamePackage, ModelResource
 from flame.translate import bind_workspace, emit_lean
 from flame.verify import verify_project
 
-SQL_HEADER = "/* ---\nmodel: reporting.events\nmaterialized: table\n--- */\n"
+SQL_HEADER = "/* ---\nmodel: reporting.events\nmaterialized: incremental\n--- */\n"
+TABLE_HEADER = "/* ---\nmodel: reporting.events\nmaterialized: table\n--- */\n"
 SPEC_HEADER = "/* --- model: reporting.events --- */\n"
 LEAN_HEADER = "-- model: reporting.events\n"
 CATALOG = """
@@ -102,7 +103,7 @@ class IncrementalTests(unittest.TestCase):
         )
         self.write(
             "queries/events.sql",
-            "/* ---\nmodel: reporting.events\nmaterialized: table\n--- */\nSELECT * FROM sales.events",
+            "/* ---\nmodel: reporting.events\nmaterialized: incremental\n--- */\nSELECT * FROM sales.events",
         )
         for name, duplicate, repeated_target in [
             ("merge", "none", "some bag[updated, updated]"),
@@ -199,7 +200,7 @@ end Proofs.Reporting.Events
         )
         self.write(
             "queries/events.sql",
-            "/* ---\nmodel: reporting.events\nmaterialized: table\n--- */\nSELECT 1 AS site, 1 AS id",
+            "/* ---\nmodel: reporting.events\nmaterialized: incremental\n--- */\nSELECT 1 AS site, 1 AS id",
         )
         self.refresh(
             "incremental:\n  strategy: merge\n  keys: [site]\nproduces_change: {scoped: [id]}",
@@ -278,7 +279,7 @@ example : ¬ Goals.Reporting.Events.ProducesChangeGoal := by
             "produces_change can only be declared on an incremental refresh file",
         ):
             workspace(self.root)
-        self.write("queries/events.sql", SQL_HEADER + "SELECT id FROM sales.events")
+        self.write("queries/events.sql", TABLE_HEADER + "SELECT id FROM sales.events")
         self.assertFalse(workspace(self.root).incremental_queries)
 
     def test_incremental_tracks_linked_model_contract(self):
@@ -289,7 +290,7 @@ example : ¬ Goals.Reporting.Events.ProducesChangeGoal := by
         )
         self.write(
             "queries/batch.sql",
-            "/* ---\nmodel: reporting.batch\nmaterialized: table\n--- */\nSELECT id FROM sales.arrivals",
+            "/* ---\nmodel: reporting.batch\nmaterialized: incremental\n--- */\nSELECT id FROM sales.arrivals",
         )
         self.write(
             "queries/batch.incremental.sql",

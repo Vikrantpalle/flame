@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from flame.indexes import INDEX_PREFIX
 from flame.package import ActionName, FlamePackage, ModelResource, PackageError
 from flame.verify import ACCEPTED_PROOF_STATUSES
 
@@ -87,6 +88,40 @@ def _execute_script(cur: Any, sql: str) -> int:
     return rows_affected
 
 
+def _sync_indexes(
+    cur: Any,
+    model_id: str,
+    resource: ModelResource,
+    *,
+    action: ActionName,
+) -> None:
+    """Apply declared indexes, dropping stale Flame-managed indexes on full runs."""
+    if resource.materialized == "view":
+        return
+
+    schema, name = model_id.split(".", 1)
+    desired = {idx.name for idx in resource.indexes}
+
+    if action == "full":
+        cur.execute(
+            """
+            SELECT indexname
+            FROM pg_indexes
+            WHERE schemaname = %s AND tablename = %s AND indexname LIKE %s
+            ORDER BY indexname
+            """,
+            (schema, name, f"{INDEX_PREFIX}%"),
+        )
+        for (existing_name,) in cur.fetchall():
+            if existing_name not in desired:
+                cur.execute(
+                    f"DROP INDEX IF EXISTS {_quote_ident(schema)}.{_quote_ident(existing_name)}"
+                )
+
+    for idx in resource.indexes:
+        cur.execute(idx.sql)
+
+
 def execute_model(
     pkg: FlamePackage,
     model_id: str,
@@ -127,6 +162,7 @@ def execute_model(
             cur.execute("SET LOCAL application_name = %s", (f"flame:{model_id}",))
 
             rows_affected = _execute_script(cur, sql)
+            _sync_indexes(cur, model_id, resource, action=action)
             latency_ms = (time.perf_counter() - t_start) * 1000.0
             strategy = (
                 resource.incremental.strategy

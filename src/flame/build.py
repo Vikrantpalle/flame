@@ -20,6 +20,7 @@ from .package import (
     PackageColumn,
     PackageFile,
     PackageIncremental,
+    PackageIndex,
     PackageManifest,
     PackageProvenance,
     PackageResource,
@@ -277,6 +278,10 @@ def build_package(
         resources[str(model)] = ModelResource(
             materialized=materialized.value,
             columns=pkg_columns,
+            indexes=[
+                PackageIndex(name=idx.name, sql=idx.sql)
+                for idx in workspace.queries[model].indexes
+            ],
             model_inputs=model_inputs,
             source_inputs=source_input_names,
             incremental=incremental_info,

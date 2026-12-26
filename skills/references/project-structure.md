@@ -9,7 +9,7 @@ Without an explicit project directory, Flame searches from the working directory
 | Catalog | By default, Flame merges `catalog.yaml` files recursively. Explicit `[paths].catalogs` selects fragments or patterns instead. A fragment's directory does not set its SQL schema. |
 | SQL and proof entry points | `[paths].queries`, `specs` and `proofs` default to directories of those names. Directories recurse. File paths and globs select project-relative matches. Queries and specs use `.sql`; proofs use `.lean`. |
 | Exclusions | `[paths].exclude` removes matching paths. Flame also skips nested projects, the artifact and target directories, `.git`, `.lake`, `.venv` and `__pycache__`. |
-| SQL identity & metadata | Every `.sql` file starts with a YAML block comment (`/* --- ... --- */`) containing `model: schema.name` and optional `materialized`, `incremental` or `produces_change`. |
+| SQL identity & metadata | Every `.sql` file starts with a YAML block comment (`/* --- ... --- */`) containing `model: schema.name` and optional `materialized`, `indexes`, `incremental` or `produces_change`. |
 | Proof identity | Every discovered Lean proof file starts with `-- model: schema.name` as its first nonblank line. |
 | Lean imports | Flame derives the proof module name from its project-relative Lean path. Lake needs to resolve that import. The generated declaration namespace follows the model identity. |
 | Generated & built state | `artifact-path` defaults to `.flame` (generated `Catalog`, `Queries`, `Specs`, `Goals`). `target-dir` defaults to `target` (built `<project>.flm` package). |
@@ -33,6 +33,7 @@ WHERE match_id = $1
 | --- | --- | --- |
 | `model` | All `.sql` files | Required `schema.name` target identifier. |
 | `materialized` | Full SQL files | `table`, `view`, or `incremental`. Omit for a `query` endpoint (which requires a `catalog.yaml` `queries` entry). Intermediate models set `materialized` and need no `catalog.yaml` entry. |
+| `indexes` | Full SQL files (`table` / `incremental`) | Optional list of unnamed PostgreSQL `CREATE INDEX ON schema.name ...` statements. Rejects `UNIQUE`, `CONCURRENTLY`, explicit index names, `TABLESPACE`, `ON ONLY`, and non-target tables. Flame assigns `flame_idx_<hash>` names and `IF NOT EXISTS`. |
 | `incremental` | Incremental refresh SQL files | `{ strategy: append | merge | delete+insert, keys: [...] }`. Omit `keys` for `append`; list output key columns for `merge` and `delete+insert`. |
 | `produces_change` | Incremental refresh SQL files | Optional output [change contract](catalog.md#change-contracts) (`arbitrary`, `append_only`, `{watermark: col}`, `{scoped: [col, ...]}`). |
 

@@ -47,6 +47,7 @@ GROUP BY match_id, player_id
 - Omit `materialized` for a `query` endpoint (which must have a `catalog.yaml` `queries` entry).
 - Set `materialized: table`, `view`, or `incremental` for models.
 - A model with `materialized: incremental` requires both a full SQL file and a separate incremental refresh SQL file with the same `model:`. Views and queries allow only the full file.
+- Optionally declare `indexes:` on the full SQL file of a `table` or `incremental` model as a list of unnamed PostgreSQL `CREATE INDEX ON schema.model ...` statements (non-unique, non-concurrent, no `TABLESPACE` or `ON ONLY`). Flame assigns managed `flame_idx_*` names automatically, creates missing indexes on both full and incremental runs, and drops removed/edited `flame_idx_*` indexes on full runs.
 
 The incremental refresh file returns the rows to add or replace and sets `incremental:` (and optionally `produces_change:`) in its YAML header:
 
@@ -82,7 +83,7 @@ Keep simple transformations direct. Name intermediate steps where they clarify a
 
 Keep the agreed result and assumptions fixed. Use the user's metric and benchmark when supplied. Otherwise choose representative inputs and establish a baseline. For a query, consider common parameter values and unusually large selections. For a maintained model, account for the number of rows changed, update frequency and work shifted to other parts of the pipeline.
 
-Use available execution plans or profiles to locate the expensive step. Look for repeated reads, expanding intermediate results, unnecessary data movement and sorting. Test a change that addresses the observed cost. For example, reducing data before combining inputs can help, but removing earlier events may change a running total.
+Use available execution plans or profiles to locate the expensive step. Look for repeated reads, expanding intermediate results, unnecessary data movement, missing table indexes (`indexes:` on `table` or `incremental` models) and sorting. Test a change that addresses the observed cost. For example, reducing data before combining inputs can help, but removing earlier events may change a running total. When adding or editing indexes, account for both read speedup and write overhead on `DELETE+INSERT`/`MERGE` runs, and validate them against PostgreSQL at runtime.
 
 Compare candidates on the same data, parameters and settings. Repeat measurements under comparable conditions. Report the baseline, measured change and relevant tradeoffs. If execution is unavailable, describe the expected effect as a hypothesis.
 

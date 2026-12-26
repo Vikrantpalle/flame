@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self, TypeVar
 
@@ -55,6 +55,7 @@ from .config import (
     relative_posix,
     sha256_bytes,
 )
+from .indexes import IndexSpec, compile_indexes
 from .utils.validation import Omittable
 
 MODEL_HEADER = re.compile(r"^--\s*model:\s*([^\s]+)\s*$")
@@ -98,6 +99,7 @@ class SqlHeader(InputModel):
     ] = None
     incremental: Omittable[IncrementalConfig] = None
     produces_change: Omittable[ChangeInput] = None
+    indexes: Omittable[list[str]] = None
 
 
 @dataclass(frozen=True)
@@ -112,6 +114,7 @@ class Resource:
     materialized: Materialization | None = None
     incremental: IncrementalConfig | None = None
     produces_change: ChangeInput | None = None
+    indexes: tuple[IndexSpec, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -198,6 +201,7 @@ def _discover_resources(
     patterns: Iterable[str],
     suffix: str,
     incremental_out: dict[ModelId, Resource] | None = None,
+    raw_indexes_out: dict[ModelId, list[str]] | None = None,
 ) -> dict[ModelId, Resource]:
     resources: dict[ModelId, Resource] = {}
     for path in discover_files(config, patterns, suffix=suffix):
@@ -213,6 +217,7 @@ def _discover_resources(
         materialized: Materialization | None = None
         incremental: IncrementalConfig | None = None
         produces_change: ChangeInput | None = None
+        raw_indexes: list[str] | None = None
         if kind in ("query", "spec"):
             parsed_header = parse_sql_header(contents, relative)
             assert parsed_header is not None
@@ -221,10 +226,12 @@ def _discover_resources(
             materialized = header.materialized
             incremental = header.incremental
             produces_change = header.produces_change
+            raw_indexes = header.indexes
             if kind == "spec" and (
                 materialized is not None
                 or incremental is not None
                 or produces_change is not None
+                or raw_indexes is not None
             ):
                 raise ProjectError(
                     f"{relative}: specs only accept 'model' in their header"
@@ -232,6 +239,10 @@ def _discover_resources(
             if produces_change is not None and incremental is None:
                 raise ProjectError(
                     f"{relative}: produces_change can only be declared on an incremental refresh file"
+                )
+            if raw_indexes is not None and incremental is not None:
+                raise ProjectError(
+                    f"{relative}: indexes can only be declared on the full model file"
                 )
         else:
             model = parse_model_header(contents, relative)
@@ -261,6 +272,8 @@ def _discover_resources(
                 f"duplicate {role} for {model}: {target[model].relative_path} and {relative}"
             )
         target[model] = resource
+        if raw_indexes is not None and raw_indexes_out is not None:
+            raw_indexes_out[model] = raw_indexes
     return resources
 
 
@@ -273,7 +286,15 @@ def discover_workspace(config: ProjectConfig) -> Workspace:
     models = {ModelId(*entry.key): entry for entry in catalog.models}
 
     incremental_queries: dict[ModelId, Resource] = {}
-    queries = _discover_resources(config, "query", config.paths.queries, ".sql", incremental_queries)
+    raw_indexes: dict[ModelId, list[str]] = {}
+    queries = _discover_resources(
+        config,
+        "query",
+        config.paths.queries,
+        ".sql",
+        incremental_queries,
+        raw_indexes,
+    )
     specs = _discover_resources(config, "spec", config.paths.specs, ".sql")
     proofs = _discover_resources(config, "proof", config.paths.proofs, ".lean")
 
@@ -334,6 +355,7 @@ def discover_workspace(config: ProjectConfig) -> Workspace:
     for model, resource in sorted(queries.items()):
         declaration = models.get(model)
         inc_resource = incremental_queries.get(model)
+        declared_indexes = raw_indexes.get(model)
         if declaration is not None and declaration.is_query:
             if resource.materialized is not None:
                 raise ProjectError(
@@ -343,8 +365,12 @@ def discover_workspace(config: ProjectConfig) -> Workspace:
                 raise ProjectError(
                     f"{inc_resource.relative_path}: query endpoint {model} cannot have an incremental refresh query"
                 )
+            if declared_indexes is not None:
+                raise ProjectError(
+                    f"{resource.relative_path}: query endpoint {model} cannot declare indexes"
+                )
         else:
-            if resource.materialized is None and inc_resource is None:
+            if resource.materialized is None:
                 raise ProjectError(
                     f"{resource.relative_path}: query {model} requires a catalog.yaml 'queries' entry "
                     "(or set 'materialized: table | view | incremental')"
@@ -354,6 +380,23 @@ def discover_workspace(config: ProjectConfig) -> Workspace:
                 and inc_resource is None
             ):
                 raise ProjectError(f"{model}: incremental materialization requires a refresh query")
+            if (
+                inc_resource is not None
+                and resource.materialized is not Materialization.INCREMENTAL
+            ):
+                raise ProjectError(
+                    f"{inc_resource.relative_path}: incremental refresh query requires "
+                    f"'materialized: incremental' on {resource.relative_path}"
+                )
+            if declared_indexes is not None:
+                if resource.materialized is Materialization.VIEW:
+                    raise ProjectError(
+                        f"{resource.relative_path}: view {model} cannot declare indexes"
+                    )
+                queries[model] = replace(
+                    resource,
+                    indexes=compile_indexes(declared_indexes, model, resource.relative_path),
+                )
 
     return Workspace(
         config=config,
@@ -525,7 +568,8 @@ def bind_workspace(workspace: Workspace) -> BoundProject:
         except CatalogError as error:
             raise ProjectError(f"{change_origin}: {error}") from None
 
-        materialized = full_res.materialized or Materialization.INCREMENTAL
+        materialized = full_res.materialized
+        assert materialized is not None
         bound_models[model] = CatalogEntry(
             *model.key,
             columns,

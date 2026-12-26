@@ -56,10 +56,13 @@ def inspect_cmd(package: Path) -> None:
     for model_id in pkg.models:
         res = m.resources[model_id]
         inc = f" ({res.incremental.strategy})" if res.incremental else ""
+        idx_summary = f" indexes={len(res.indexes)}" if res.indexes else ""
         click.echo(
             f"  - {model_id} [{res.materialized}{inc}] "
-            f"proof={res.provenance.proof_status}"
+            f"proof={res.provenance.proof_status}{idx_summary}"
         )
+        for idx in res.indexes:
+            click.echo(f"      index: {idx.sql}")
 
     click.echo(f"Queries:  {len(pkg.queries)}")
     for query_id in pkg.queries:

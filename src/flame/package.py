@@ -50,6 +50,11 @@ class PackageFile(BaseModel):
     sha256: str
 
 
+class PackageIndex(BaseModel):
+    name: str
+    sql: str
+
+
 class PackageIncremental(BaseModel):
     strategy: Literal["append", "merge", "delete+insert"]
     keys: list[str] = Field(default_factory=list)
@@ -71,6 +76,7 @@ class ModelResource(BaseModel):
     kind: Literal["model"] = "model"
     materialized: Literal["view", "table", "incremental"]
     columns: list[PackageColumn] = Field(default_factory=list)
+    indexes: list[PackageIndex] = Field(default_factory=list)
     model_inputs: list[str] = Field(default_factory=list)
     source_inputs: list[str] = Field(default_factory=list)
     incremental: PackageIncremental | None = None

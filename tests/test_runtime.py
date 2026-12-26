@@ -12,13 +12,14 @@ from flame.package import (
     ModelResource,
     PackageColumn,
     PackageFile,
+    PackageIndex,
     PackageManifest,
     PackageProvenance,
     PackageSource,
     write_package,
 )
 from flame.runtime.cli import _normalize_selector
-from flame.runtime.executor import _execute_script, execute_model
+from flame.runtime.executor import _execute_script, _sync_indexes, execute_model
 
 
 def _make_sample_package(root: Path, *, proof_status: str = "verified") -> Path:
@@ -132,3 +133,91 @@ class RuntimeTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, "reached_db"),
             ):
                 execute_model(pkg, "analytics.v", "postgresql:///unused", force=True)
+
+    def test_sync_indexes_reconciles_on_full_and_creates_only_on_incremental(self):
+        class _IndexCursor:
+            def __init__(self, existing: list[str]) -> None:
+                self._existing = [(name,) for name in existing]
+                self.executed: list[tuple[str, object]] = []
+
+            def execute(self, sql: str, params: object = None) -> None:
+                self.executed.append((sql.strip(), params))
+
+            def fetchall(self) -> list[tuple[str]]:
+                return list(self._existing)
+
+        idx_keep = PackageIndex(
+            name="flame_idx_aaaaaaaaaaaaaaaa",
+            sql="CREATE INDEX IF NOT EXISTS flame_idx_aaaaaaaaaaaaaaaa ON analytics.t (id);",
+        )
+        idx_new = PackageIndex(
+            name="flame_idx_bbbbbbbbbbbbbbbb",
+            sql="CREATE INDEX IF NOT EXISTS flame_idx_bbbbbbbbbbbbbbbb ON analytics.t (status);",
+        )
+        resource = ModelResource(
+            materialized="incremental",
+            columns=[PackageColumn(name="id", data_type="int4", nullable=False)],
+            indexes=[idx_keep, idx_new],
+            provenance=PackageProvenance(
+                schema_fingerprint="sha256:0",
+                proof_status="verified",
+                query_hash="sha256:1",
+            ),
+            full=PackageFile(path="models/analytics/t/full.sql", sha256="sha256:2"),
+        )
+
+        full_cur = _IndexCursor(
+            ["flame_idx_aaaaaaaaaaaaaaaa", "flame_idx_oldstale00000000"]
+        )
+        _sync_indexes(full_cur, "analytics.t", resource, action="full")
+        full_sqls = [sql for sql, _ in full_cur.executed]
+        self.assertIn("FROM pg_indexes", full_sqls[0])
+        self.assertEqual(
+            full_sqls[1],
+            'DROP INDEX IF EXISTS "analytics"."flame_idx_oldstale00000000"',
+        )
+        self.assertEqual(full_sqls[2], idx_keep.sql)
+        self.assertEqual(full_sqls[3], idx_new.sql)
+
+        inc_cur = _IndexCursor(["flame_idx_oldstale00000000"])
+        _sync_indexes(inc_cur, "analytics.t", resource, action="incremental")
+        self.assertEqual([sql for sql, _ in inc_cur.executed], [idx_keep.sql, idx_new.sql])
+
+    def test_flame_run_inspect_displays_model_indexes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sql = 'CREATE TABLE IF NOT EXISTS "analytics"."t" ("id" pg_catalog."int4" NOT NULL);\n'
+            digest = sha256_bytes(sql.encode("utf-8"))
+            idx_sql = "CREATE INDEX IF NOT EXISTS flame_idx_1234567890abcdef ON analytics.t (id);"
+            manifest = PackageManifest(
+                project="demo",
+                sources_fingerprint="sha256:abcd",
+                order=["analytics.t"],
+                resources={
+                    "analytics.t": ModelResource(
+                        materialized="table",
+                        columns=[PackageColumn(name="id", data_type="int4", nullable=False)],
+                        indexes=[
+                            PackageIndex(name="flame_idx_1234567890abcdef", sql=idx_sql)
+                        ],
+                        provenance=PackageProvenance(
+                            schema_fingerprint="sha256:ef01",
+                            proof_status="verified",
+                            query_hash=digest,
+                        ),
+                        full=PackageFile(path="models/analytics/t/full.sql", sha256=digest),
+                    )
+                },
+            )
+            pkg_path = write_package(
+                root / ".flame",
+                root / "demo.flm",
+                manifest,
+                {"models/analytics/t/full.sql": sql},
+            )
+            runner = CliRunner()
+            with patch("flame.runtime.cli.importlib.util.find_spec", return_value=object()):
+                result = runner.invoke(cli, ["run", "inspect", str(pkg_path)])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertIn("analytics.t [table] proof=verified indexes=1", result.output)
+            self.assertIn(f"index: {idx_sql}", result.output)
